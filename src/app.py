@@ -10,11 +10,11 @@ import winreg
 from tkinter import simpledialog, ttk
 
 import credentials
+from board import Board
 from segmenter import Segmenter
 from translator import translate
 
 PREFS = r"Software\TeamsCC"
-MAX_ROWS = 40
 BG, PANEL = "#15211e", "#1d2b27"
 
 
@@ -51,13 +51,10 @@ class App:
     def __init__(self, root):
         self.root = root
         self.events = queue.Queue()
-        self.pending = {}
-        self.pending_lock = threading.Condition()
+        self.board = Board()
         self.token = None
         self.capture_thread = None
         self.reader = None
-        self.rows = {}
-        self.dirty = False
         self.load_keys()
 
         root.title("日中字幕")
@@ -202,46 +199,46 @@ class App:
         self.text.tag_configure("jp", font=("Yu Gothic UI", max(9, round(size * 0.6))),
                                 foreground="#8fa89e", spacing1=2)
         self.text.tag_configure("live", foreground="#c7d8d0")
+        self.text.tag_configure("skipped", font=("Microsoft YaHei UI", max(9, round(size * 0.6))),
+                                foreground="#7d8f88")
 
     # ---------- capture ----------
     def toggle_capture(self):
         if self.token:
-            self.stop("已停止。")
+            self.stop("已停止，字幕已清空。")
         else:
             self.start()
 
     def start(self):
+        # Meeting text only ever goes to the service the user selected.
         provider = self.provider.get()
         if not self.keys[provider]:
-            other = next((name for name, key in self.keys.items() if key), None)
-            if other:
-                # A key exists for the other service: use it instead of asking again.
-                self.provider.set(other)
-                set_pref("Provider", other)
-                provider = other
-            elif not self.configure_api():
+            prompt = f"当前选择的是 {provider}，还没有它的 API 密钥，请先填写。"
+            self.status.config(text=prompt)
+            if not self.configure_api():
+                if self.status.cget("text") in (prompt, "已清除密钥。"):   # keep a save error visible
+                    self.status.config(text=f"未开始：{provider} 还没有 API 密钥。")
                 return
         if self.capture_thread and self.capture_thread.is_alive():
             self.status.config(text="正在停止上一次的字幕，请稍后再点。")
             return
         token = self.token = threading.Event()
-        with self.pending_lock:
-            self.pending.clear()
+        self.board.start()
         self.toggle.config(text="停止字幕")
         self.status.config(text="正在打开系统实时辅助字幕…")
         key, region = self.keys[provider], self.region
         self.capture_thread = threading.Thread(
             target=self.capture, args=(token, self.hide_system.get(), provider), daemon=True)
         self.capture_thread.start()
-        threading.Thread(target=self.translations, args=(token, key, region, provider), daemon=True).start()
+        threading.Thread(target=self.translations, args=(token, key, region, provider),
+                         daemon=True).start()
 
     def stop(self, message):
+        """Stop listening and empty the window and queue, so old captions never linger on screen."""
         if self.token:
             self.token.set()
         self.token = None
-        with self.pending_lock:
-            self.pending.clear()
-            self.pending_lock.notify_all()
+        self.board.stop()
         self.toggle.config(text="开始字幕")
         self.status.config(text=message)
 
@@ -262,7 +259,8 @@ class App:
             try:
                 reader.open()
                 self.reader = reader
-                segmenter = Segmenter()
+                generation, segmenter = None, None
+                last_seen = ""      # last non-blank frame, so a blank read right after Clear can't reset the baseline
                 hidden = False
                 waiting = time.monotonic()
                 told = False
@@ -271,7 +269,17 @@ class App:
                         self.send(token, "status", "系统实时字幕被关闭了，正在重新打开…")
                         reader.open()
                         hidden, waiting, told = False, time.monotonic(), False
+                        if segmenter is not None:
+                            # A fresh window only shows speech from after it opened (still after
+                            # Start/Clear): don't align it with the old window's text. Row ids go on,
+                            # so rows already shown keep theirs.
+                            segmenter = Segmenter(segmenter.next_id)
+                            segmenter.feed("", time.monotonic())
+                            last_seen = ""
+                    current = self.board.generation
                     text = reader.read()
+                    if self.board.generation != current:
+                        continue    # Clear/Stop happened during the read: take a fresh sample
                     if text is None:
                         if not told and time.monotonic() - waiting > 6:
                             told = True
@@ -286,8 +294,18 @@ class App:
                             reader.hide()
                         self.send(token, "status", "正在听电脑声音（日语）· 识别在本机，文字发送至 "
                                                    + provider + " 翻译")
+                    if generation != current:
+                        # Started, or the user clicked Clear: what was on screen in this sample,
+                        # read after the click, is the new baseline and is never sent.
+                        generation, segmenter = current, Segmenter()
+                        if not text.strip() and last_seen:
+                            # A blank read (often a UI Automation glitch): what was on screen
+                            # before the click stays baseline, so it can't come back as new speech.
+                            segmenter.feed(last_seen, time.monotonic())
+                    if text.strip():
+                        last_seen = text
                     for update in segmenter.feed(text, time.monotonic()):
-                        self.send(token, "row", update)
+                        self.send(token, "row", (generation, *update, segmenter.after.get(update[0])))
                     token.wait(0.1)
             except Exception as exc:
                 self.send(token, "error", str(exc) or repr(exc))
@@ -297,15 +315,13 @@ class App:
 
     def translations(self, token, key, region, provider):
         while True:
-            with self.pending_lock:
-                while not self.pending and not token.is_set():
-                    self.pending_lock.wait(0.5)
-                if token.is_set():
-                    return
-                row = min(self.pending)
-                text = self.pending.pop(row)
+            job = self.board.next_job(token)
+            if job is None:
+                return
+            if token.is_set() or not self.board.is_current(job[0]):
+                continue    # cleared or stopped after it was dequeued: never send it
             try:
-                self.send(token, "zh", (row, translate(text, key, region, provider)))
+                self.send(token, "zh", (*job, translate(job[2], key, region, provider)))
             except Exception as exc:
                 self.send(token, "status", f"翻译失败：{exc}")
                 token.wait(2)
@@ -325,16 +341,19 @@ class App:
 
     # ---------- display ----------
     def clear(self):
-        self.rows.clear()
-        self.dirty = True
+        # Queued text and row events still in self.events belong to the old generation
+        # and are dropped; a request already on its way cannot be recalled, but its
+        # result is discarded instead of being shown.
+        self.board.clear()
+        self.status.config(text="已清空字幕和尚未发送的翻译。" if self.token else "已清空。")
 
-    def render(self):
+    def render(self, rows):
         at_end = self.text.yview()[1] >= 0.98
         self.text.config(state="normal")
         self.text.delete("1.0", "end")
-        for row in self.rows.values():
-            self.text.insert("end", row["jp"] + "\n", ("jp",) if row["final"] else ("jp", "live"))
-            self.text.insert("end", (row["zh"] or "…") + "\n", "zh")
+        for jp, zh, final, skipped in rows:
+            self.text.insert("end", jp + "\n", ("jp",) if final else ("jp", "live"))
+            self.text.insert("end", zh + "\n", ("zh", "skipped") if skipped else "zh")
         self.text.config(state="disabled")
         if at_end:
             self.text.see("end")
@@ -350,26 +369,14 @@ class App:
             if kind == "status":
                 self.status.config(text=value)
             elif kind == "error":
-                self.stop(value)
+                self.stop(value + "（字幕已清空）")
             elif kind == "row":
-                row_id, jp, final = value
-                row = self.rows.setdefault(row_id, {"jp": "", "zh": "", "final": False})
-                row["jp"], row["final"] = jp, final or row["final"]
-                if final:
-                    with self.pending_lock:
-                        self.pending[row_id] = jp
-                        self.pending_lock.notify()
-                while len(self.rows) > MAX_ROWS:
-                    del self.rows[next(iter(self.rows))]
-                self.dirty = True
+                self.board.update(*value)
             elif kind == "zh":
-                row_id, zh = value
-                if row_id in self.rows:
-                    self.rows[row_id]["zh"] = zh
-                    self.dirty = True
-        if self.dirty:
-            self.dirty = False
-            self.render()
+                self.board.translated(*value)
+        rows = self.board.snapshot()
+        if rows is not None:
+            self.render(rows)
         self.root.after(80, self.poll)
 
     def close(self):
