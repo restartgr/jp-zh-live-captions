@@ -50,6 +50,9 @@ cd src
 py -3 -m pip install -r requirements.txt
 py -3 app.py
 
+# 模拟测试（任何系统，不需要 Windows 或网络）
+python3 -m unittest discover tests
+
 # 打包（Windows / macOS / Linux 均可，只用标准库）
 python3 scripts/build_lite.py   # dist/jp-zh-captions-<版本>-windows-lite.zip
 python3 scripts/build_full.py   # dist/jp-zh-captions-<版本>-windows-x64-full.zip，下载并校验 python-build-standalone
@@ -59,7 +62,8 @@ python3 scripts/build_full.py   # dist/jp-zh-captions-<版本>-windows-x64-full.
 | --- | --- |
 | `src/app.py` | 字幕窗口（Tkinter），设置保存在 `HKCU\Software\TeamsCC` |
 | `src/livecaptions.py` | 启动/隐藏实时辅助字幕，通过 UI Automation 读取 `CaptionsTextBlock` |
-| `src/segmenter.py` | 把滚动、会被修正的字幕文本切成句子，决定何时翻译 |
+| `src/segmenter.py` | 把滚动、会被修正的字幕文本按位置对齐切成句子，决定何时翻译；启动前已在屏幕上的内容不会发送 |
+| `src/board.py` | 屏幕上的字幕行和待翻译队列（清空、停止、积压上限） |
 | `src/translator.py` | Google / Azure 翻译请求 |
 | `src/credentials.py` | Windows 凭据管理器读写 |
 | `packaging/start.cmd` | 两种包共用的启动脚本（打包后名为 `开始字幕.cmd`） |
@@ -68,7 +72,6 @@ python3 scripts/build_full.py   # dist/jp-zh-captions-<版本>-windows-x64-full.
 ## 已知限制
 
 - 依赖实时辅助字幕的界面结构，Windows 更新后若控件 ID 变化需要更新 `livecaptions.py`。
-- 连续两句完全相同的短句（如「はい。」「はい。」）第二句可能不显示。
 - 识别质量取决于实时辅助字幕；音乐、歌声效果较差。
 
 ## 致谢
