@@ -228,6 +228,16 @@ class SegmenterTest(unittest.TestCase):
         f("本日の議題は予算を確認します。次は日程です。")
         self.assertEqual([t for _, t in f.sent()], ["次は日程です。"])
 
+    def test_private_sentence_merged_into_public_one_stays_private(self):
+        f = Feed()
+        f("社内計画の件。")
+        f("社内計画の件。次回の定例会議の日程について確認します。")
+        before = len(f.sent())
+        f("社内計画の件、次回の定例会議の日程について確認します。")     # 。 corrected to 、
+        f("社内計画の件、次回の定例会議の日程について確認します。", 2.0)
+        self.assertFalse(any("社内計画" in t for _, t in f.sent()))
+        self.assertEqual(len(f.sent()), before)
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)
@@ -259,6 +269,9 @@ class SegmenterTest(unittest.TestCase):
                     if i and text[i - 1] in old_chars and all(c not in new_chars for c in text[:i]):
                         text = text[:i] + "".join(rng.choice(old_chars) for _ in range(rng.randint(1, 5))) \
                             + "！" + text[i + 1:]
+                elif op < 0.88 and "。" in text:                   # a sentence break revised away
+                    i = rng.choice([k for k, c in enumerate(text) if c == "。"])
+                    text = text[:i] + "、" + text[i + 1:]
                 elif op < 0.92:                                  # front scrolls away
                     text = text[rng.randint(0, 4):]
                 else:

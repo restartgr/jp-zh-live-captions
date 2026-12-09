@@ -139,6 +139,11 @@ class Segmenter:
         content = [i for i in range(start, end) if has_content(text[i])]
         return bool(content) and sum(flags[i] for i in content) * 2 >= len(content)
 
+    @staticmethod
+    def _touches(text, start, end, flags):
+        """Does this sentence contain any content character copied from private text?"""
+        return any(flags[i] and has_content(text[i]) for i in range(start, end))
+
     def _blocks(self, text):
         """Matching (old_pos, new_pos, size) blocks between the previous frame and this one.
 
@@ -154,11 +159,14 @@ class Segmenter:
         if not overlap or overlap == len(old):
             return blocks           # no scroll overlap, or the old frame simply grew
         first = next((block for block in blocks if block[2]), None)
-        if first is None or first[1] > 0:
+        if first is None or (first[1] > 0 and first[0] == 0 and has_content(text[:first[1]])):
+            # New text *before* all of the old text can't be an insertion at the front:
+            # the front scrolled away and a sentence was spoken again.
             return [(len(old) - overlap, 0, overlap)]
         # Both explanations are possible: "the front scrolled away" (overlap) or
-        # "text was revised in place" (diff). Pick the one that needs fewer edits:
-        # old text after the first match that vanished, plus new text unaccounted for.
+        # "text was revised in place" (diff, which may also revise the very first
+        # characters). Pick the one that needs fewer edits: old text after the first
+        # match that vanished, plus new text unaccounted for.
         matched_new = sum(size for _, _, size in blocks)
         lost_old = len(old) - first[0] - matched_new
         diff_cost = lost_old + (len(text) - matched_new)
@@ -186,17 +194,28 @@ class Segmenter:
             matched, from_private = self._match(text, segs, blocks), self._from_private(text, blocks)
         spans = []
         open_private = False    # the previous sentence is private and was unfinished last frame
+        # A private half sentence whose row vanished (merged into a neighbour by a
+        # revision) may continue as the next new sentence: that one is private too.
+        kept = {id(row) for row in matched if row is not None}
+        vanished = any(row.private and not row.finished and id(row) not in kept
+                       for _, _, row in self.spans)
         for index, ((start, end, finished), row) in enumerate(zip(segs, matched)):
             piece = text[start:end]
             if row is None:
-                private = open_private or (from_private is not None and self._mostly(
+                private = open_private or vanished or (from_private is not None and self._mostly(
                     text, start, end, from_private))
+                vanished = False
                 row = self._row(piece, now, private, finished)
                 self.after[row.id] = spans[-1][2].id if spans else None
                 if len(self.after) > 200:
                     del self.after[next(iter(self.after))]
             # A private sentence that was still being spoken and got *rewritten* (its old
             # words replaced, not just continued) may have spilled into the next sentence.
+            if not row.private and from_private is not None and self._touches(
+                    text, start, end, from_private):
+                # Live Captions merged private text into this sentence (e.g. 。 → 、):
+                # the merged sentence now carries text from before Start/Clear.
+                row.private = True
             open_private = row.private and not row.finished \
                 and not _bare(piece).startswith(_bare(row.text))
             row.finished = finished
