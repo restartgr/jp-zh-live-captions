@@ -78,3 +78,8 @@ python3 scripts/build_full.py   # dist/jp-zh-captions-<版本>-windows-x64-full.
 ## 许可证
 
 [MIT](LICENSE)
+
+## 示例
+
+<img width="1338" height="843" alt="8b653e3d43c8bfb5a5cbbb321f24102c" src="https://github.com/user-attachments/assets/544c8137-7094-434b-8031-52adf284faa9" />
+
