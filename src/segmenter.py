@@ -10,6 +10,13 @@ character by character with the previous one, and a sentence inherits the row
 of the old text it overlaps. That way a sentence spoken again later ("はい。"
 twice) or a similar neighbour ("火曜日" then "水曜日") gets a new row, while a
 real in-place revision keeps its row.
+
+Privacy: every sentence already on screen when we start (or after Clear) is
+private, including one that is still being spoken. A private row is never shown
+or sent, whatever Live Captions later revises it into, and so is a sentence split
+off it or a rewrite that runs on from its unfinished end. Only sentences that
+begin after that are translated. The price is that the sentence being spoken at
+the moment of Start/Clear gets no translation.
 """
 from difflib import SequenceMatcher
 import re
@@ -47,11 +54,18 @@ def has_content(text):
     return bool(_CONTENT.search(text))
 
 
-class Row:
-    __slots__ = ("id", "text", "sent", "shown", "changed_at")
+def _bare(text):
+    """Only the content characters (no punctuation or spaces)."""
+    return "".join(_CONTENT.findall(text))
 
-    def __init__(self, row_id, text, now):
+
+class Row:
+    __slots__ = ("id", "text", "sent", "shown", "changed_at", "private", "finished")
+
+    def __init__(self, row_id, text, now, private=False, finished=False):
         self.id = row_id
+        self.private = private      # on screen at Start/Clear (or split off such a row): never sent
+        self.finished = finished    # ended with a sentence mark in the previous frame
         self.text = text            # full text as Live Captions shows it now
         self.sent = ""              # text last queued for translation
         self.shown = ""             # text last sent to the window
@@ -63,78 +77,13 @@ class Segmenter:
         self.next_id = 0
         self.text = None            # previous normalized frame; None before the first
         self.spans = []             # [(start, end, Row)] for the previous frame
-        # Characters before this index of self.text were on screen when we started
-        # (or were revisions of such text) and are never sent anywhere.
-        self.cutoff = 0
         # row_id -> id of the row it followed in the frame where it appeared, so a
         # fragment split off an earlier sentence can be shown next to it.
         self.after = {}
 
-    def _row(self, text, now):
+    def _row(self, text, now, private=False, finished=False):
         self.next_id += 1
-        return Row(self.next_id, text, now)
-
-    def _cutoff(self, blocks, text):
-        """Carry the baseline cutoff into the new frame.
-
-        Matched baseline characters stay baseline. So do characters that replace
-        baseline characters, and characters inserted *inside* the baseline (e.g.
-        punctuation added later): those are revisions of old speech, not new
-        speech. A diff may also describe a revision as "delete inside, insert at
-        the end", so baseline characters deleted after the first match are
-        remembered and offset that many characters inserted at the baseline's end,
-        until a matched sentence end shows that old sentence is over. A rewrite
-        that replaces old sentence ends covers the new text up to as many sentence
-        ends. Only text beyond all of that is new.
-        """
-        cutoff, debt, seen_match, capped = 0, 0, False, False
-        prev_a = prev_b = 0
-        for a, b, size in list(blocks) + [(len(self.text), len(text), 0)]:
-            if capped:
-                break
-            old_gap = max(0, min(a, self.cutoff) - prev_a)     # baseline chars without a match
-            new_gap = b - prev_b                                # new chars without a match
-            if new_gap > 0 and old_gap > 0:                     # replaced
-                covered = min(new_gap, old_gap)
-                ends = sum(c in EOS for c in self.text[prev_a:prev_a + old_gap])
-                if ends:    # a rewritten sentence end: the rewrite runs to the matching new end
-                    for i in range(prev_b, b):
-                        if text[i] in EOS:
-                            ends -= 1
-                            if not ends:
-                                covered = max(covered, i + 1 - prev_b)
-                                break
-                if seen_match:
-                    debt += max(0, old_gap - covered)
-                take = max(0, min(new_gap - covered, debt))
-                debt -= take
-                cutoff = max(cutoff, prev_b + covered + take)
-            elif new_gap > 0 and prev_a < self.cutoff:         # inserted inside the baseline
-                inserted = text[prev_b:b]
-                end = next((i for i, c in enumerate(inserted) if c in EOS), None)
-                if end is not None and not has_content(self.text[prev_a:self.cutoff]) \
-                        and has_content(inserted[end + 1:]):
-                    # Only the old ending's punctuation is left: the old sentence now ends at
-                    # the revised mark (。→？) and what follows is a new sentence, even if the
-                    # old 。 gets matched to its end.
-                    cutoff = max(cutoff, prev_b + end + 1)
-                    capped = True
-                    continue
-                cutoff = max(cutoff, b)
-            elif new_gap > 0 and debt:                          # inserted at the baseline's end
-                take = min(new_gap, debt)
-                debt -= take
-                cutoff = max(cutoff, prev_b + take)
-            elif old_gap > 0 and seen_match:                    # deleted inside the baseline
-                debt += old_gap
-            if size:
-                seen_match = True
-                if a < self.cutoff:
-                    cutoff = max(cutoff, b + min(size, self.cutoff - a))
-                    if any(c in EOS for c in self.text[a:min(a + size, self.cutoff)]):
-                        debt = 0    # that old sentence ended; deletions in it say nothing about later text
-            prev_a, prev_b = max(prev_a, a + size), max(prev_b, b + size)
-        return cutoff
+        return Row(self.next_id, text, now, private, finished)
 
     def _match(self, text, segs, blocks):
         """For each new segment, the Row of the old text it overlaps most (or None)."""
@@ -165,6 +114,30 @@ class Segmenter:
                 taken.add(best)
             result.append(best)
         return result
+
+    def _from_private(self, text, blocks):
+        """For each new character: is it a matched copy of a character of a private row?"""
+        private_old = [False] * len(self.text)
+        for start, end, row in self.spans:
+            if row.private:
+                private_old[start:end] = [True] * (end - start)
+        result = [False] * len(text)
+        prev_a = prev_b = 0
+        for a, b, size in list(blocks) + [(len(self.text), len(text), 0)]:
+            if a > prev_a and b > prev_b and any(private_old[prev_a:a]):
+                # Private text was replaced: the replacement is a revision of it, up to
+                # the first sentence end in the replacement (anything after is new).
+                stop = next((i + 1 for i in range(prev_b, b) if text[i] in EOS), b)
+                result[prev_b:stop] = [True] * (stop - prev_b)
+            result[b:b + size] = private_old[a:a + size]
+            prev_a, prev_b = max(prev_a, a + size), max(prev_b, b + size)
+        return result
+
+    @staticmethod
+    def _mostly(text, start, end, flags):
+        """Are at least half of this sentence's content characters copies of private text?"""
+        content = [i for i in range(start, end) if has_content(text[i])]
+        return bool(content) and sum(flags[i] for i in content) * 2 >= len(content)
 
     def _blocks(self, text):
         """Matching (old_pos, new_pos, size) blocks between the previous frame and this one.
@@ -201,24 +174,37 @@ class Segmenter:
             # (including the startup baseline) instead of forgetting it.
             return updates
         if self.text is None:
-            # Baseline: everything already on screen when we start is never sent anywhere.
-            self.text, self.cutoff = text, len(text)
-            self.spans = [(s, e, self._row(text[s:e], now)) for s, e, _ in segs]
+            # Baseline: every sentence already on screen when we start, finished or not,
+            # is private and never sent anywhere.
+            self.text = text
+            self.spans = [(s, e, self._row(text[s:e], now, True, f)) for s, e, f in segs]
             return updates
         if text == self.text:
-            matched, cutoff = [row for _, _, row in self.spans], self.cutoff
+            matched, from_private = [row for _, _, row in self.spans], None
         else:
             blocks = self._blocks(text)
-            matched, cutoff = self._match(text, segs, blocks), self._cutoff(blocks, text)
+            matched, from_private = self._match(text, segs, blocks), self._from_private(text, blocks)
         spans = []
+        open_private = False    # the previous sentence is private and was unfinished last frame
         for index, ((start, end, finished), row) in enumerate(zip(segs, matched)):
             piece = text[start:end]
             if row is None:
-                row = self._row(piece, now)
+                private = open_private or (from_private is not None and self._mostly(
+                    text, start, end, from_private))
+                row = self._row(piece, now, private, finished)
                 self.after[row.id] = spans[-1][2].id if spans else None
                 if len(self.after) > 200:
                     del self.after[next(iter(self.after))]
-            elif piece != row.text:
+            # A private sentence that was still being spoken and got *rewritten* (its old
+            # words replaced, not just continued) may have spilled into the next sentence.
+            open_private = row.private and not row.finished \
+                and not _bare(piece).startswith(_bare(row.text))
+            row.finished = finished
+            if row.private:
+                row.text = piece
+                spans.append((start, end, row))
+                continue    # on screen at Start/Clear (or a revision of that): never shown or sent
+            if piece != row.text:
                 if index == 0 and row.text.endswith(piece):
                     # Its beginning scrolled off the front; nothing new was said. Keep the
                     # full preview, but an unfinished one still gets its idle translation.
@@ -230,11 +216,9 @@ class Segmenter:
                     continue
                 row.text, row.changed_at = piece, now
             spans.append((start, end, row))
-            visible = text[max(start, cutoff):end]
-            if start < cutoff:
-                visible = visible.lstrip("、，, ")
+            visible = piece
             if not has_content(visible):
-                continue    # nothing but punctuation (or nothing new) here
+                continue    # nothing but punctuation here
             if finished:
                 if visible != row.sent:
                     row.sent = row.shown = visible
@@ -247,5 +231,5 @@ class Segmenter:
                                             or len(visible) - len(row.sent) >= GROW_CHARS):
                     row.sent = visible
                     updates.append((row.id, visible, True))
-        self.text, self.spans, self.cutoff = text, spans, cutoff
+        self.text, self.spans = text, spans
         return updates

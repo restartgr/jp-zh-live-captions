@@ -135,9 +135,10 @@ class SegmenterTest(unittest.TestCase):
 
     def test_baseline_half_sentence_continues_after_start(self):
         f = Feed()
-        f("前の話。今日の議題は")
+        f("前の話。今日の議題は")                    # half a sentence on screen at Start
         f("前の話。今日の議題は予算です。")
-        self.assertEqual([t for _, t in f.sent()], ["予算です。"])
+        f("前の話。今日の議題は予算です。次の文です。")
+        self.assertEqual([t for _, t in f.sent()], ["次の文です。"])   # the whole half sentence stays private
 
     def test_short_surviving_overlap_on_scroll(self):
         f = Feed()
@@ -201,6 +202,31 @@ class SegmenterTest(unittest.TestCase):
         f("前の会議の議題ですか？次の話です。")
         f("前の会議の議題ですか？次の話です。", 2.0)
         self.assertEqual([t for _, t in f.sent()], ["次の話です。"])
+
+    def test_half_sentence_at_start_rewritten_longer_stays_private(self):
+        f = Feed()
+        f("顧客名は佐藤")                              # mid-sentence when Start is clicked
+        f("顧客名は鈴木一郎。")                        # recognition corrects it, nobody spoke since
+        f("顧客名は鈴木一郎。", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("顧客名は。鈴木一郎です。")                   # ...or splits and rewrites it
+        f("顧客名は。鈴木一郎です。", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("顧客名は。鈴木一郎です。次に進みます。")
+        self.assertEqual([t for _, t in f.sent()], ["次に進みます。"])
+
+    def test_rewritten_baseline_ending_then_new_sentence(self):
+        f = Feed()
+        f("確認しましたか？")
+        f("確認しました。次に進みます。")
+        self.assertEqual([t for _, t in f.sent()], ["次に進みます。"])
+
+    def test_dropped_pause_mark_in_half_sentence_keeps_next_sentence_whole(self):
+        f = Feed()
+        f("本日の議題は、予算を")
+        f("本日の議題は予算を確認します。")
+        f("本日の議題は予算を確認します。次は日程です。")
+        self.assertEqual([t for _, t in f.sent()], ["次は日程です。"])
 
     def test_random_edits_never_send_baseline_text(self):
         import random
