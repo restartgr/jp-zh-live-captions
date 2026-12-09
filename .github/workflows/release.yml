@@ -1,0 +1,81 @@
+# Manually publish a GitHub release: Actions → Release → Run workflow.
+# The version comes from VERSION in scripts/common.py; bump it (and merge) before running.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: "Create as draft (publish it by hand afterwards)"
+        type: boolean
+        default: false
+      prerelease:
+        description: "Mark as pre-release"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Read version
+        id: version
+        run: |
+          version=$(python -c "import sys; sys.path.insert(0, 'scripts'); from common import VERSION; print(VERSION)")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "Releasing v$version from ${GITHUB_REF_NAME} (${GITHUB_SHA::7})"
+
+      - name: Check the tag is new
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag $TAG already exists. Bump VERSION in scripts/common.py first."
+            exit 1
+          fi
+
+      - name: Run tests
+        run: python -m unittest discover tests -v
+
+      - name: Cache Python download
+        uses: actions/cache@v4
+        with:
+          path: build/cache
+          key: pbs-${{ hashFiles('scripts/build_full.py') }}
+
+      - name: Build packages
+        run: |
+          python scripts/build_lite.py
+          python scripts/build_full.py
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        run: |
+          flags=()
+          [ "$DRAFT" = "true" ] && flags+=(--draft)
+          [ "$PRERELEASE" = "true" ] && flags+=(--prerelease)
+          gh release create "$TAG" \
+            dist/jp-zh-captions-*-windows-lite.zip \
+            dist/jp-zh-captions-*-windows-x64-full.zip \
+            --target "$GITHUB_SHA" \
+            --title "$TAG" \
+            --generate-notes \
+            "${flags[@]}"
