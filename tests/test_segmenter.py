@@ -238,6 +238,21 @@ class SegmenterTest(unittest.TestCase):
         self.assertFalse(any("社内計画" in t for _, t in f.sent()))
         self.assertEqual(len(f.sent()), before)
 
+    def test_wrapped_private_sentence_stays_private(self):
+        f = Feed()
+        f("前の文です。来月の契約でお支払いいただく金額は")          # long half sentence at Start
+        f("前の文です。来月の契約でお支払いいただく金額は\n五千万円です。")   # it wraps onto a new line
+        f("前の文です。来月の契約でお支払いいただく金額は\n五千万円です。", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("前の文です。来月の契約でお支払いいただく金額は\n五千万円です。次の話です。")
+        self.assertEqual([t for _, t in f.sent()], ["次の話です。"])
+
+    def test_wrapped_public_sentence_still_translated(self):
+        f = Feed()
+        f("")
+        f("来月の契約でお支払いいただく金額は\n五千万円です。")
+        self.assertEqual([t for _, t in f.sent()], ["来月の契約でお支払いいただく金額は。", "五千万円です。"])
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)
@@ -272,6 +287,10 @@ class SegmenterTest(unittest.TestCase):
                 elif op < 0.88 and "。" in text:                   # a sentence break revised away
                     i = rng.choice([k for k, c in enumerate(text) if c == "。"])
                     text = text[:i] + "、" + text[i + 1:]
+                elif op < 0.9 and text:                          # Live Captions wraps the line
+                    i = rng.randrange(1, len(text) + 1)
+                    if "\n" not in text[max(0, i - 1):i + 1]:
+                        text = text[:i] + "\n" + text[i:]
                 elif op < 0.92:                                  # front scrolls away
                     text = text[rng.randint(0, 4):]
                 else:

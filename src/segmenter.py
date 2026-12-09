@@ -32,17 +32,27 @@ WINDOW = 600         # only the newest characters are aligned (keeps feed() fast
 
 
 def normalize(text):
+    return _normalize(text)[0]
+
+
+def _normalize(text):
+    """(text, positions of the 。 that only stand for a line wrap)."""
     lines = [_SPACE_CJK.sub("", line.strip()) for line in text.splitlines()]
     lines = [line for line in lines if line]
-    out = ""
+    out, wraps = "", []
     for i, line in enumerate(lines):
         out += line
         if i < len(lines) - 1 and line[-1] not in EOS + "、，,":
             # Japanese captions wrap a lot; a line break after a long unfinished
             # sentence is treated as its end, otherwise as a pause.
             unfinished = re.split(f"[{EOS}]", line)[-1]
-            out += "。" if len(unfinished) >= LONG_LINE else "、"
-    return out[-WINDOW:]
+            if len(unfinished) >= LONG_LINE:
+                wraps.append(len(out))
+                out += "。"
+            else:
+                out += "、"
+    drop = max(0, len(out) - WINDOW)
+    return out[drop:], {pos - drop for pos in wraps if pos >= drop}
 
 
 def segments(text):
@@ -174,7 +184,7 @@ class Segmenter:
         return [(len(old) - overlap, 0, overlap)] if overlap_cost < diff_cost else blocks
 
     def feed(self, raw, now):
-        text = normalize(raw)
+        text, wraps = _normalize(raw)
         segs = segments(text)
         updates = []
         if not text and self.text is not None:
@@ -216,8 +226,11 @@ class Segmenter:
                 # Live Captions merged private text into this sentence (e.g. 。 → 、):
                 # the merged sentence now carries text from before Start/Clear.
                 row.private = True
-            open_private = row.private and not row.finished \
-                and not _bare(piece).startswith(_bare(row.text))
+            # ...and a line wrap is not a real sentence end: a private sentence that was
+            # still being spoken continues on the next line.
+            open_private = row.private and (
+                (not row.finished and not _bare(piece).startswith(_bare(row.text)))
+                or (finished and end - 1 in wraps))
             row.finished = finished
             if row.private:
                 row.text = piece
