@@ -148,6 +148,29 @@ class SegmenterTest(unittest.TestCase):
         new = [t for _, t, tr in f.updates[before:] if tr]
         self.assertEqual(new, ["資料を共有します。"])
 
+    def test_baseline_sentence_end_rewritten_longer(self):
+        f = Feed()
+        f("暗証番号は1234。")
+        f("暗証番号は12345678！")
+        f("暗証番号は12345678！", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("暗証番号は12345678！次の話です。")
+        self.assertEqual([t for _, t in f.sent()], ["次の話です。"])
+
+    def test_deletion_in_old_sentence_does_not_eat_new_sentence(self):
+        f = Feed()
+        f("資料は後ほど共有します。")
+        f("資料は共有します。次の議題です。")
+        self.assertEqual([t for _, t in f.sent()], ["次の議題です。"])
+
+    def test_clipped_preview_still_flushes_on_idle(self):
+        f = Feed()
+        f("")
+        f("前の文です。予算について話します")
+        f("について話します")                        # front scrolled before the first translation
+        f("について話します", 1.5)
+        self.assertEqual([t for _, t in f.sent()], ["前の文です。", "予算について話します"])
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)
@@ -170,13 +193,55 @@ class SegmenterTest(unittest.TestCase):
                     i = rng.randrange(len(text))
                     if text[i] in old_chars:
                         text = text[:i] + "。" + text[i:]
-                elif op < 0.9:                                   # front scrolls away
+                elif op < 0.8 and text:                          # an old character deleted
+                    i = rng.randrange(len(text))
+                    if text[i] in old_chars:
+                        text = text[:i] + text[i + 1:]
+                elif op < 0.85 and "。" in text:                   # an old sentence end rewritten longer
+                    i = text.index("。")
+                    if i and text[i - 1] in old_chars and all(c not in new_chars for c in text[:i]):
+                        text = text[:i] + "".join(rng.choice(old_chars) for _ in range(rng.randint(1, 5))) \
+                            + "！" + text[i + 1:]
+                elif op < 0.92:                                  # front scrolls away
                     text = text[rng.randint(0, 4):]
                 else:
                     f("")                                        # transient empty read
                 f(text, rng.choice([0.1, 1.5]))
             for _, sent in f.sent():
                 self.assertFalse(set(sent) & set(old_chars), (sent, text))
+
+    def test_random_edits_still_deliver_new_speech(self):
+        import random
+        rng = random.Random(3)
+        old_chars, new_chars = "アイウエオカキクケコサシスセソ", "あいうえおかきくけこさしすせそ"
+        spoken = delivered = 0
+        for _ in range(300):
+            text = "".join(rng.choice(old_chars + "。") for _ in range(rng.randint(5, 40))) + "。"
+            f = Feed()
+            f(text)
+            for _ in range(rng.randint(5, 30)):
+                op = rng.random()
+                old_end = max(i for i, c in enumerate(text) if c in old_chars + "。") if text else 0
+                if op < 0.5:
+                    added = "".join(rng.choice(new_chars) for _ in range(rng.randint(1, 6)))
+                    added += "。" if rng.random() < 0.4 else ""
+                    text += added
+                    spoken += len(added) - added.count("。")
+                elif op < 0.75:                                  # revise old text in place
+                    i = rng.randrange(old_end + 1)
+                    if text[i] in old_chars:
+                        text = text[:i] + rng.choice(old_chars) + text[i + 1:]
+                else:                                            # delete inside a finished old sentence
+                    i = rng.randrange(old_end + 1)
+                    if text[i] in old_chars and "。" in text[i:old_end + 1]:
+                        text = text[:i] + text[i + 1:]
+                f(text, rng.choice([0.1, 1.5]))
+            f(text, 2.0)
+            latest = {}
+            for row, sent in f.sent():
+                latest[row] = sent
+            delivered += sum(c in new_chars for t in latest.values() for c in t)
+        self.assertEqual(delivered, spoken)
 
 
 if __name__ == "__main__":

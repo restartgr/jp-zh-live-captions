@@ -71,7 +71,7 @@ class Segmenter:
         self.next_id += 1
         return Row(self.next_id, text, now)
 
-    def _cutoff(self, blocks, new_len):
+    def _cutoff(self, blocks, text):
         """Carry the baseline cutoff into the new frame.
 
         Matched baseline characters stay baseline. So do characters that replace
@@ -79,19 +79,29 @@ class Segmenter:
         punctuation added later): those are revisions of old speech, not new
         speech. A diff may also describe a revision as "delete inside, insert at
         the end", so baseline characters deleted after the first match are
-        remembered and offset that many characters inserted at the baseline's end.
-        Only text beyond all of that is new.
+        remembered and offset that many characters inserted at the baseline's end,
+        until a matched sentence end shows that old sentence is over. A rewrite
+        that replaces old sentence ends covers the new text up to as many sentence
+        ends. Only text beyond all of that is new.
         """
         cutoff, debt, seen_match = 0, 0, False
         prev_a = prev_b = 0
-        for a, b, size in list(blocks) + [(len(self.text), new_len, 0)]:
+        for a, b, size in list(blocks) + [(len(self.text), len(text), 0)]:
             old_gap = max(0, min(a, self.cutoff) - prev_a)     # baseline chars without a match
             new_gap = b - prev_b                                # new chars without a match
             if new_gap > 0 and old_gap > 0:                     # replaced
                 covered = min(new_gap, old_gap)
+                ends = sum(c in EOS for c in self.text[prev_a:prev_a + old_gap])
+                if ends:    # a rewritten sentence end: the rewrite runs to the matching new end
+                    for i in range(prev_b, b):
+                        if text[i] in EOS:
+                            ends -= 1
+                            if not ends:
+                                covered = max(covered, i + 1 - prev_b)
+                                break
                 if seen_match:
-                    debt += old_gap - covered
-                take = min(new_gap - covered, debt)
+                    debt += max(0, old_gap - covered)
+                take = max(0, min(new_gap - covered, debt))
                 debt -= take
                 cutoff = max(cutoff, prev_b + covered + take)
             elif new_gap > 0 and prev_a < self.cutoff:         # inserted inside the baseline
@@ -106,6 +116,8 @@ class Segmenter:
                 seen_match = True
                 if a < self.cutoff:
                     cutoff = max(cutoff, b + min(size, self.cutoff - a))
+                    if any(c in EOS for c in self.text[a:min(a + size, self.cutoff)]):
+                        debt = 0    # that old sentence ended; deletions in it say nothing about later text
             prev_a, prev_b = max(prev_a, a + size), max(prev_b, b + size)
         return cutoff
 
@@ -174,7 +186,7 @@ class Segmenter:
             matched, cutoff = [row for _, _, row in self.spans], self.cutoff
         else:
             blocks = self._blocks(text)
-            matched, cutoff = self._match(text, segs, blocks), self._cutoff(blocks, len(text))
+            matched, cutoff = self._match(text, segs, blocks), self._cutoff(blocks, text)
         spans = []
         for index, ((start, end, finished), row) in enumerate(zip(segs, matched)):
             piece = text[start:end]
@@ -182,8 +194,14 @@ class Segmenter:
                 row = self._row(piece, now)
             elif piece != row.text:
                 if index == 0 and row.text.endswith(piece):
+                    # Its beginning scrolled off the front; nothing new was said. Keep the
+                    # full preview, but an unfinished one still gets its idle translation.
                     spans.append((start, end, row))
-                    continue    # its beginning scrolled off the front; nothing new was said
+                    if not finished and row.shown and row.shown != row.sent \
+                            and now - row.changed_at >= IDLE_SECONDS:
+                        row.sent = row.shown
+                        updates.append((row.id, row.shown, True))
+                    continue
                 row.text, row.changed_at = piece, now
             spans.append((start, end, row))
             visible = text[max(start, cutoff):end]
