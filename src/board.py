@@ -1,12 +1,14 @@
 """Caption rows on screen plus the queue of rows waiting for translation.
 
-No Tk here, so it can be tested anywhere. update(), clear(), translated() and
-the session calls run on the UI thread; next_job() runs on the translation
-thread and blocks until there is work.
+No Tk here, so it can be tested anywhere. start(), stop(), clear(), update()
+and translated() run on the UI thread; next_job() runs on the translation
+thread; the capture thread only reads `generation`.
 
-Every start of captioning is a new *session*. Row ids restart at 1 in each
-session, so anything tagged with an older session (late translations, rows
-from a stopping capture thread) is dropped.
+Every start, stop and clear begins a new *generation*. Rows, queued jobs and
+translations are tagged with the generation they belong to, and anything from
+an older one is dropped. The capture thread restarts its segmenter when the
+generation changes, so whatever Live Captions showed at that moment becomes
+the new baseline and is never sent.
 """
 from collections import OrderedDict
 import threading
@@ -18,58 +20,55 @@ SKIPPED = "（网络较慢，已跳过这句）"
 
 class Board:
     def __init__(self):
-        self.rows = OrderedDict()      # row_id -> {"jp", "zh", "final", "skipped"}
+        self.rows = OrderedDict()      # row_id -> row dict, see _row()
         self.pending = OrderedDict()   # row_id -> japanese text, oldest first
         self.lock = threading.Condition()
-        self.session = 0
+        self.generation = 0
         self.active = False
-        self.floor = 0                 # rows with id <= floor were cleared; ignore them
-        self.max_id = 0
         self.dirty = True
 
-    # ----- sessions -----
-    def start(self):
-        """Begin a new session with an empty screen and queue; return its number."""
-        with self.lock:
-            self.session += 1
-            self.active = True
-            self._reset()
-            return self.session
+    @staticmethod
+    def _row():
+        # jp: shown Japanese; queued: last text sent for translation;
+        # zh / zh_for: latest translation and the Japanese it belongs to.
+        return {"jp": "", "queued": "", "zh": "", "zh_for": "", "final": False, "skipped": False}
 
-    def stop(self):
-        """End the session: empty the screen and the queue (nothing lingers for screen sharing)."""
-        with self.lock:
-            self.session += 1          # late results of the old session no longer match
-            self.active = False
-            self._reset()
-            self.lock.notify_all()
-
-    def _reset(self):
+    def _next_generation(self, active):
+        self.generation += 1
+        self.active = active
         self.rows.clear()
         self.pending.clear()
-        self.floor = self.max_id = 0
         self.dirty = True
+        self.lock.notify_all()
+        return self.generation
+
+    # ----- sessions (UI thread) -----
+    def start(self):
+        """Begin captioning with an empty screen and queue; return the generation."""
+        with self.lock:
+            return self._next_generation(True)
+
+    def stop(self):
+        """End captioning: empty the screen and queue (nothing lingers for screen sharing)."""
+        with self.lock:
+            self._next_generation(False)
 
     def clear(self):
-        """Empty the screen and drop queued (not yet sent) translations of what was shown."""
+        """Empty the screen and drop queued translations; captioning continues if active."""
         with self.lock:
-            self.rows.clear()
-            self.pending.clear()
-            self.floor = self.max_id
-            self.dirty = True
+            self._next_generation(self.active)
 
     # ----- caption updates (UI thread) -----
-    def update(self, session, row_id, jp, translate):
+    def update(self, generation, row_id, jp, translate):
         with self.lock:
-            if session != self.session or not self.active or row_id <= self.floor:
+            if generation != self.generation or not self.active:
                 return
-            self.max_id = max(self.max_id, row_id)
             row = self.rows.get(row_id)
             if row is None:
-                row = self.rows[row_id] = {"jp": "", "zh": "", "final": False, "skipped": False}
+                row = self.rows[row_id] = self._row()
             row["jp"] = jp
             if translate:
-                row["final"], row["skipped"] = True, False
+                row["final"], row["skipped"], row["queued"] = True, False, jp
                 self.pending[row_id] = jp
                 self.pending.move_to_end(row_id)
             while len(self.rows) > MAX_ROWS:
@@ -77,28 +76,31 @@ class Board:
                 self.pending.pop(old_id, None)       # scrolled away: no point translating it
             while len(self.pending) > MAX_PENDING:
                 old_id, _ = self.pending.popitem(last=False)
-                if old_id in self.rows and not self.rows[old_id]["zh"]:
-                    self.rows[old_id]["skipped"] = True
+                old = self.rows.get(old_id)
+                if old is not None and old["zh_for"] != old["queued"]:
+                    old["skipped"] = True            # its current text will not be translated
             self.dirty = True
             self.lock.notify()
 
-    def translated(self, session, row_id, zh):
+    def translated(self, generation, row_id, text, zh):
+        """Show a translation, unless the row moved on to a newer text meanwhile."""
         with self.lock:
-            if session != self.session or row_id <= self.floor or row_id not in self.rows:
+            row = self.rows.get(row_id) if generation == self.generation else None
+            if row is None or text != row["queued"]:
                 return
-            row = self.rows[row_id]
-            row["zh"], row["skipped"] = zh, False
+            row["zh"], row["zh_for"], row["skipped"] = zh, text, False
             self.dirty = True
 
     # ----- translation thread -----
-    def next_job(self, session, stopped, timeout=0.5):
-        """Oldest queued (row_id, text) of this session; None once the session is over."""
+    def next_job(self, stopped, timeout=0.5):
+        """Oldest queued (generation, row_id, text); None once `stopped` is set."""
         with self.lock:
             while True:
-                if stopped.is_set() or session != self.session:
+                if stopped.is_set():
                     return None
                 if self.pending:
-                    return self.pending.popitem(last=False)
+                    row_id, text = self.pending.popitem(last=False)
+                    return self.generation, row_id, text
                 self.lock.wait(timeout)
 
     # ----- display -----
@@ -108,5 +110,11 @@ class Board:
             if not self.dirty:
                 return None
             self.dirty = False
-            return [(r["jp"], r["zh"] or (SKIPPED if r["skipped"] else "…"), r["final"], r["skipped"])
-                    for r in self.rows.values()]
+            out = []
+            for r in self.rows.values():
+                if r["skipped"]:
+                    zh = SKIPPED
+                else:
+                    zh = r["zh"] or "…"
+                out.append((r["jp"], zh, r["final"], r["skipped"]))
+            return out

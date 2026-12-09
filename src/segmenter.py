@@ -87,8 +87,7 @@ class Segmenter:
             for i in range(start, end):
                 seg_of[i] = index
         votes = [{} for _ in segs]
-        matcher = SequenceMatcher(None, self.text, text, autojunk=False)
-        for a, b, size in matcher.get_matching_blocks():
+        for a, b, size in self._blocks(text):
             for k in range(size):
                 index, row = seg_of[b + k], owner[a + k]
                 if index is not None and row is not None:
@@ -107,10 +106,32 @@ class Segmenter:
             result.append(best)
         return result
 
+    def _blocks(self, text):
+        """Matching (old_pos, new_pos, size) blocks between the previous frame and this one.
+
+        Live Captions only appends, revises and drops text from the front, so new
+        text can never appear *before* everything that survived. If the general
+        diff says it does (it latched onto a sentence that was spoken again), use
+        the overlap of the old frame's end with the new frame's start instead.
+        """
+        blocks = SequenceMatcher(None, self.text, text, autojunk=False).get_matching_blocks()
+        first = next((block for block in blocks if block[2]), None)
+        if first is None or first[1] <= 2:
+            return blocks
+        old = self.text
+        for k in range(min(len(old), len(text)), 0, -1):
+            if old.endswith(text[:k]):
+                return [(len(old) - k, 0, k)]
+        return blocks
+
     def feed(self, raw, now):
         text = normalize(raw)
         segs = segments(text)
         updates = []
+        if not text and self.text is not None:
+            # An empty read is usually a glitch or a pause; keep what we know
+            # (including the startup baseline) instead of forgetting it.
+            return updates
         if self.text is None:
             # Baseline: everything already on screen when we start is never sent anywhere.
             self.text = text

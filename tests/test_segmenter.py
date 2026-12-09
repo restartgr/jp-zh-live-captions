@@ -90,6 +90,33 @@ class SegmenterTest(unittest.TestCase):
         f("あ" * 45)
         self.assertEqual(f.sent(), [(1, "あ" * 45)])
 
+    def test_empty_read_keeps_startup_baseline(self):
+        f = Feed()
+        f("社外秘の古い文です。")
+        f("")                                    # a transient empty read
+        f("社外秘の古い文です。")
+        f("社外秘の古い文です。", 2.0)
+        self.assertEqual(f.updates, [])
+        f("社外秘の古い文です。新しい話。")
+        self.assertEqual([t for _, t in f.sent()], ["新しい話。"])
+
+    def test_scroll_plus_repeat_aligns_to_surviving_text(self):
+        f = Feed()
+        f("")
+        f("資料を後で確認します。はい。")
+        before = len(f.updates)
+        f("はい。資料を後で確認します。")          # first sentence scrolled away, then spoken again
+        new = [t for _, t, tr in f.updates[before:] if tr]
+        self.assertEqual(new, ["資料を後で確認します。"])
+
+    def test_revision_with_repeated_phrase_keeps_row(self):
+        f = Feed()
+        f("")
+        f("締め切りは来週の火曜日です。締め切りは来週の")
+        first = f.sent()[0][0]
+        f("締め切りは来週の水曜日です。締め切りは来週の")
+        self.assertEqual(f.sent()[-1], (first, "締め切りは来週の水曜日です。"))
+
 
 if __name__ == "__main__":
     unittest.main()
