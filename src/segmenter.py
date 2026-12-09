@@ -48,22 +48,14 @@ def has_content(text):
 
 
 class Row:
-    __slots__ = ("id", "text", "baseline", "sent", "shown", "changed_at")
+    __slots__ = ("id", "text", "sent", "shown", "changed_at")
 
-    def __init__(self, row_id, text, now, baseline=""):
+    def __init__(self, row_id, text, now):
         self.id = row_id
         self.text = text            # full text as Live Captions shows it now
-        self.baseline = baseline    # part that was already on screen before we started
         self.sent = ""              # text last queued for translation
         self.shown = ""             # text last sent to the window
         self.changed_at = now
-
-    def visible(self):
-        """The part of this row that was spoken after we started listening."""
-        if not self.baseline:
-            return self.text
-        rest = self.text[len(self.baseline):] if len(self.text) > len(self.baseline) else ""
-        return rest.lstrip("、，, ") if has_content(rest) else ""
 
 
 class Segmenter:
@@ -71,12 +63,53 @@ class Segmenter:
         self.next_id = 0
         self.text = None            # previous normalized frame; None before the first
         self.spans = []             # [(start, end, Row)] for the previous frame
+        # Characters before this index of self.text were on screen when we started
+        # (or were revisions of such text) and are never sent anywhere.
+        self.cutoff = 0
 
-    def _row(self, text, now, baseline=""):
+    def _row(self, text, now):
         self.next_id += 1
-        return Row(self.next_id, text, now, baseline)
+        return Row(self.next_id, text, now)
 
-    def _match(self, text, segs):
+    def _cutoff(self, blocks, new_len):
+        """Carry the baseline cutoff into the new frame.
+
+        Matched baseline characters stay baseline. So do characters that replace
+        baseline characters, and characters inserted *inside* the baseline (e.g.
+        punctuation added later): those are revisions of old speech, not new
+        speech. A diff may also describe a revision as "delete inside, insert at
+        the end", so baseline characters deleted after the first match are
+        remembered and offset that many characters inserted at the baseline's end.
+        Only text beyond all of that is new.
+        """
+        cutoff, debt, seen_match = 0, 0, False
+        prev_a = prev_b = 0
+        for a, b, size in list(blocks) + [(len(self.text), new_len, 0)]:
+            old_gap = max(0, min(a, self.cutoff) - prev_a)     # baseline chars without a match
+            new_gap = b - prev_b                                # new chars without a match
+            if new_gap > 0 and old_gap > 0:                     # replaced
+                covered = min(new_gap, old_gap)
+                if seen_match:
+                    debt += old_gap - covered
+                take = min(new_gap - covered, debt)
+                debt -= take
+                cutoff = max(cutoff, prev_b + covered + take)
+            elif new_gap > 0 and prev_a < self.cutoff:         # inserted inside the baseline
+                cutoff = max(cutoff, b)
+            elif new_gap > 0 and debt:                          # inserted at the baseline's end
+                take = min(new_gap, debt)
+                debt -= take
+                cutoff = max(cutoff, prev_b + take)
+            elif old_gap > 0 and seen_match:                    # deleted inside the baseline
+                debt += old_gap
+            if size:
+                seen_match = True
+                if a < self.cutoff:
+                    cutoff = max(cutoff, b + min(size, self.cutoff - a))
+            prev_a, prev_b = max(prev_a, a + size), max(prev_b, b + size)
+        return cutoff
+
+    def _match(self, text, segs, blocks):
         """For each new segment, the Row of the old text it overlaps most (or None)."""
         owner = [None] * len(self.text)
         for start, end, row in self.spans:
@@ -87,7 +120,7 @@ class Segmenter:
             for i in range(start, end):
                 seg_of[i] = index
         votes = [{} for _ in segs]
-        for a, b, size in self._blocks(text):
+        for a, b, size in blocks:
             for k in range(size):
                 index, row = seg_of[b + k], owner[a + k]
                 if index is not None and row is not None:
@@ -116,10 +149,10 @@ class Segmenter:
         """
         blocks = SequenceMatcher(None, self.text, text, autojunk=False).get_matching_blocks()
         first = next((block for block in blocks if block[2]), None)
-        if first is None or first[1] <= 2:
+        if first is None or first[1] == 0:
             return blocks
         old = self.text
-        for k in range(min(len(old), len(text)), 0, -1):
+        for k in range(min(len(old), len(text)), 1, -1):    # at least two characters
             if old.endswith(text[:k]):
                 return [(len(old) - k, 0, k)]
         return blocks
@@ -134,13 +167,14 @@ class Segmenter:
             return updates
         if self.text is None:
             # Baseline: everything already on screen when we start is never sent anywhere.
-            self.text = text
-            self.spans = [(s, e, self._row(text[s:e], now, baseline=text[s:e])) for s, e, _ in segs]
+            self.text, self.cutoff = text, len(text)
+            self.spans = [(s, e, self._row(text[s:e], now)) for s, e, _ in segs]
             return updates
         if text == self.text:
-            matched = [row for _, _, row in self.spans]
+            matched, cutoff = [row for _, _, row in self.spans], self.cutoff
         else:
-            matched = self._match(text, segs)
+            blocks = self._blocks(text)
+            matched, cutoff = self._match(text, segs, blocks), self._cutoff(blocks, len(text))
         spans = []
         for index, ((start, end, finished), row) in enumerate(zip(segs, matched)):
             piece = text[start:end]
@@ -148,11 +182,13 @@ class Segmenter:
                 row = self._row(piece, now)
             elif piece != row.text:
                 if index == 0 and row.text.endswith(piece):
-                    pass    # its beginning scrolled off the front; nothing new was said
-                else:
-                    row.text, row.changed_at = piece, now
+                    spans.append((start, end, row))
+                    continue    # its beginning scrolled off the front; nothing new was said
+                row.text, row.changed_at = piece, now
             spans.append((start, end, row))
-            visible = row.visible()
+            visible = text[max(start, cutoff):end]
+            if start < cutoff:
+                visible = visible.lstrip("、，, ") if has_content(visible) else ""
             if not visible:
                 continue
             if finished:
@@ -167,5 +203,5 @@ class Segmenter:
                                             or len(visible) - len(row.sent) >= GROW_CHARS):
                     row.sent = visible
                     updates.append((row.id, visible, True))
-        self.text, self.spans = text, spans
+        self.text, self.spans, self.cutoff = text, spans, cutoff
         return updates

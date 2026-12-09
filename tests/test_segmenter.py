@@ -117,6 +117,67 @@ class SegmenterTest(unittest.TestCase):
         f("締め切りは来週の水曜日です。締め切りは来週の")
         self.assertEqual(f.sent()[-1], (first, "締め切りは来週の水曜日です。"))
 
+    def test_revised_baseline_sentence_is_not_sent(self):
+        f = Feed()
+        f("今の暗証番号は1234です。")
+        f("前回お伝えした暗証番号は1234です。")       # revision makes old text longer
+        f("前回お伝えした暗証番号は1234です。", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("前回お伝えした暗証番号は1234です。では次に進みます。")
+        self.assertEqual([t for _, t in f.sent()], ["では次に進みます。"])
+
+    def test_split_baseline_sentence_is_not_sent(self):
+        f = Feed()
+        f("前の会議は暗証番号は1234です。")
+        f("前の会議は。暗証番号は1234です。")         # punctuation inserted into old text
+        f("前の会議は。暗証番号は1234です。", 2.0)
+        self.assertEqual(f.sent(), [])
+
+    def test_baseline_half_sentence_continues_after_start(self):
+        f = Feed()
+        f("前の話。今日の議題は")
+        f("前の話。今日の議題は予算です。")
+        self.assertEqual([t for _, t in f.sent()], ["予算です。"])
+
+    def test_short_surviving_overlap_on_scroll(self):
+        f = Feed()
+        f("")
+        f("資料を共有します。え。")
+        before = len(f.updates)
+        f("え。資料を共有します。")
+        new = [t for _, t, tr in f.updates[before:] if tr]
+        self.assertEqual(new, ["資料を共有します。"])
+
+    def test_random_edits_never_send_baseline_text(self):
+        import random
+        rng = random.Random(7)
+        old_chars, new_chars = "アイウエオカキクケコサシスセソ", "あいうえおかきくけこさしすせそ"
+        for _ in range(200):
+            text = "".join(rng.choice(old_chars + "。") for _ in range(rng.randint(5, 40)))
+            f = Feed()
+            f(text)
+            for _ in range(rng.randint(5, 30)):
+                op = rng.random()
+                if op < 0.4:                                     # new speech appended
+                    text += "".join(rng.choice(new_chars) for _ in range(rng.randint(1, 6)))
+                    if rng.random() < 0.4:
+                        text += "。"
+                elif op < 0.6 and text:                          # revise an old character in place
+                    i = rng.randrange(len(text))
+                    if text[i] in old_chars:
+                        text = text[:i] + rng.choice(old_chars) + text[i + 1:]
+                elif op < 0.75 and text:                         # punctuation inserted into old text
+                    i = rng.randrange(len(text))
+                    if text[i] in old_chars:
+                        text = text[:i] + "。" + text[i:]
+                elif op < 0.9:                                   # front scrolls away
+                    text = text[rng.randint(0, 4):]
+                else:
+                    f("")                                        # transient empty read
+                f(text, rng.choice([0.1, 1.5]))
+            for _, sent in f.sent():
+                self.assertFalse(set(sent) & set(old_chars), (sent, text))
+
 
 if __name__ == "__main__":
     unittest.main()
