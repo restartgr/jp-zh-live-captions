@@ -2,7 +2,9 @@
 import sys
 import threading
 import types
+import time
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
@@ -73,12 +75,9 @@ class ThreadTest(unittest.TestCase):
         token = threading.Event()
         reader = FakeReader(frames, token, {k: (lambda f=f: f(fake)) for k, f in during_read.items()})
         sys.modules["livecaptions"].Reader = lambda: reader
-        app.time.monotonic = iter(range(0, 10_000, 2)).__next__     # 2 s per frame: idle flush allowed
-        try:
+        clock = iter(range(0, 10_000, 2)).__next__                  # 2 s per frame: idle flush allowed
+        with mock.patch.object(app.time, "monotonic", clock):
             app.App.capture(fake, token, False, "Google")
-        finally:
-            import time
-            app.time.monotonic = time.monotonic
         for kind, value in fake.events:
             if kind == "row":
                 fake.board.update(*value)
@@ -92,6 +91,19 @@ class ThreadTest(unittest.TestCase):
         # Clear lands while frame 2 is being read, and "社外秘の続きです。" was said before the click.
         fake, queued = self.run_capture(frames, {2: lambda f: f.board.clear()})
         self.assertEqual(queued, ["新しい話。"])
+
+    def test_blank_first_read_after_clear_keeps_old_text_as_baseline(self):
+        frames = ["会議の前の文です。社外秘です。",                  # 1: baseline at start
+                  "会議の前の文です。社外秘です。",                  # 2: read while Clear happens -> discarded
+                  "",                                              # 3: first read after Clear is blank
+                  "会議の前の文です。社外秘です。",                  # 4: the same old text comes back
+                  "会議の前の文です。社外秘です。新しい話。"]         # 5: real new speech
+        fake, queued = self.run_capture(frames, {2: lambda f: f.board.clear()})
+        self.assertEqual(queued, ["新しい話。"])
+
+    def test_capture_test_restores_clock(self):
+        self.run_capture(["文です。"], {})
+        self.assertIs(app.time.monotonic, time.monotonic)
 
     def test_job_dequeued_before_clear_is_never_sent(self):
         sent, board, token = [], Board(), threading.Event()

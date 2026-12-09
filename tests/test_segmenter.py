@@ -195,6 +195,13 @@ class SegmenterTest(unittest.TestCase):
         f("。次は日程です。")
         self.assertEqual([t for _, t in f.sent()], ["予算について話します。", "次は日程です。"])
 
+    def test_revised_baseline_ending_keeps_following_new_sentence(self):
+        f = Feed()
+        f("前の会議の議題です。")
+        f("前の会議の議題ですか？次の話です。")
+        f("前の会議の議題ですか？次の話です。", 2.0)
+        self.assertEqual([t for _, t in f.sent()], ["次の話です。"])
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)

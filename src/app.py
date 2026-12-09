@@ -260,6 +260,7 @@ class App:
                 reader.open()
                 self.reader = reader
                 generation, segmenter = None, None
+                last_seen = ""      # last non-blank frame, so a blank read right after Clear can't reset the baseline
                 hidden = False
                 waiting = time.monotonic()
                 told = False
@@ -290,6 +291,12 @@ class App:
                         # Started, or the user clicked Clear: what was on screen in this sample,
                         # read after the click, is the new baseline and is never sent.
                         generation, segmenter = current, Segmenter()
+                        if not text.strip() and last_seen:
+                            # A blank read (often a UI Automation glitch): what was on screen
+                            # before the click stays baseline, so it can't come back as new speech.
+                            segmenter.feed(last_seen, time.monotonic())
+                    if text.strip():
+                        last_seen = text
                     for update in segmenter.feed(text, time.monotonic()):
                         self.send(token, "row", (generation, *update, segmenter.after.get(update[0])))
                     token.wait(0.1)

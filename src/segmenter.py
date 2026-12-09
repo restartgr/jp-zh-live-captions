@@ -87,9 +87,11 @@ class Segmenter:
         that replaces old sentence ends covers the new text up to as many sentence
         ends. Only text beyond all of that is new.
         """
-        cutoff, debt, seen_match = 0, 0, False
+        cutoff, debt, seen_match, capped = 0, 0, False, False
         prev_a = prev_b = 0
         for a, b, size in list(blocks) + [(len(self.text), len(text), 0)]:
+            if capped:
+                break
             old_gap = max(0, min(a, self.cutoff) - prev_a)     # baseline chars without a match
             new_gap = b - prev_b                                # new chars without a match
             if new_gap > 0 and old_gap > 0:                     # replaced
@@ -108,6 +110,16 @@ class Segmenter:
                 debt -= take
                 cutoff = max(cutoff, prev_b + covered + take)
             elif new_gap > 0 and prev_a < self.cutoff:         # inserted inside the baseline
+                inserted = text[prev_b:b]
+                end = next((i for i, c in enumerate(inserted) if c in EOS), None)
+                if end is not None and not has_content(self.text[prev_a:self.cutoff]) \
+                        and has_content(inserted[end + 1:]):
+                    # Only the old ending's punctuation is left: the old sentence now ends at
+                    # the revised mark (。→？) and what follows is a new sentence, even if the
+                    # old 。 gets matched to its end.
+                    cutoff = max(cutoff, prev_b + end + 1)
+                    capped = True
+                    continue
                 cutoff = max(cutoff, b)
             elif new_gap > 0 and debt:                          # inserted at the baseline's end
                 take = min(new_gap, debt)
