@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "日中会议字幕",
+  "version": "0.1.0",
+  "minimum_chrome_version": "139",
+  "description": "将当前会议标签页的日语声音转为日中双语字幕。",
+  "permissions": ["activeTab", "tabCapture"],
+  "action": {"default_title": "打开日中会议字幕"},
+  "background": {"service_worker": "worker.js"}
+}
