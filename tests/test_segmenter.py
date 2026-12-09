@@ -171,6 +171,30 @@ class SegmenterTest(unittest.TestCase):
         f("について話します", 1.5)
         self.assertEqual([t for _, t in f.sent()], ["前の文です。", "予算について話します"])
 
+    def test_scroll_prefers_surviving_suffix_even_at_offset_zero(self):
+        f = Feed()
+        f("新しい資料を共有します。資料を共有します。")
+        f("資料を共有します。はい。")                # first sentence scrolled away, then "はい。"
+        self.assertEqual([t for _, t in f.sent()], ["はい。"])
+
+    def test_split_fragment_reports_its_neighbour(self):
+        f = Feed()
+        f("")
+        f("資料を共有します。次に予算について話します。")
+        before = len(f.updates)
+        f("資料を。共有します。次に予算について話します。")
+        first = f.updates[0][0]
+        created = [u for u in f.updates[before:] if u[0] not in (first, f.updates[1][0])]
+        self.assertEqual(len(created), 1)
+        self.assertEqual(f.seg.after.get(created[0][0]), first)
+
+    def test_punctuation_only_fragment_is_not_queued(self):
+        f = Feed()
+        f("")
+        f("予算について話します。")
+        f("。次は日程です。")
+        self.assertEqual([t for _, t in f.sent()], ["予算について話します。", "次は日程です。"])
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)

@@ -1,0 +1,123 @@
+"""Capture / translation threads with a fake Live Captions reader and translator."""
+import sys
+import threading
+import types
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
+for name in ("winreg", "credentials", "translator", "tkinter", "tkinter.simpledialog", "tkinter.ttk",
+             "uiautomation", "livecaptions"):
+    sys.modules.setdefault(name, types.ModuleType(name))
+sys.modules["tkinter"].simpledialog = sys.modules["tkinter.simpledialog"]
+sys.modules["tkinter"].ttk = sys.modules["tkinter.ttk"]
+sys.modules["translator"].translate = lambda *a: ""
+
+
+class _Init:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+sys.modules["uiautomation"].UIAutomationInitializerInThread = _Init
+import app  # noqa: E402
+from board import Board  # noqa: E402
+
+
+class FakeReader:
+    """Returns scripted frames; `during_read` runs inside read() for a given call number."""
+
+    def __init__(self, frames, token, during_read=None):
+        self.frames, self.token, self.during_read, self.calls = list(frames), token, during_read or {}, 0
+
+    def open(self):
+        pass
+
+    def alive(self):
+        return True
+
+    def read(self):
+        self.calls += 1
+        if self.calls in self.during_read:
+            self.during_read[self.calls]()
+        if not self.frames:
+            self.token.set()
+            return ""
+        return self.frames.pop(0)
+
+    def hide(self):
+        pass
+
+    def show(self):
+        pass
+
+    def close(self):
+        pass
+
+
+class FakeApp:
+    def __init__(self):
+        self.board, self.events, self.reader = Board(), [], None
+
+    def send(self, token, kind, value):
+        self.events.append((kind, value))
+
+
+class ThreadTest(unittest.TestCase):
+    def run_capture(self, frames, during_read):
+        fake = FakeApp()
+        fake.board.start()
+        token = threading.Event()
+        reader = FakeReader(frames, token, {k: (lambda f=f: f(fake)) for k, f in during_read.items()})
+        sys.modules["livecaptions"].Reader = lambda: reader
+        app.time.monotonic = iter(range(0, 10_000, 2)).__next__     # 2 s per frame: idle flush allowed
+        try:
+            app.App.capture(fake, token, False, "Google")
+        finally:
+            import time
+            app.time.monotonic = time.monotonic
+        for kind, value in fake.events:
+            if kind == "row":
+                fake.board.update(*value)
+        return fake, [text for text in fake.board.pending.values()]
+
+    def test_clear_during_read_does_not_use_stale_sample_as_baseline(self):
+        frames = ["会議の前の文です。",                          # 1: first sample (baseline)
+                  "会議の前の文です。",                          # 2: read while Clear happens -> discarded
+                  "会議の前の文です。社外秘の続きです。",          # 3: after Clear: new baseline
+                  "会議の前の文です。社外秘の続きです。新しい話。"]  # 4: real new speech
+        # Clear lands while frame 2 is being read, and "社外秘の続きです。" was said before the click.
+        fake, queued = self.run_capture(frames, {2: lambda f: f.board.clear()})
+        self.assertEqual(queued, ["新しい話。"])
+
+    def test_job_dequeued_before_clear_is_never_sent(self):
+        sent, board, token = [], Board(), threading.Event()
+        generation = board.start()
+        board.update(generation, 1, "古い文。", True)
+        real_next = board.next_job
+
+        def next_then_clear(stopped):
+            job = real_next(stopped, timeout=0.01)
+            if job is not None:
+                board.clear()                       # Clear lands right after the job was dequeued
+            else:
+                token.set()
+            return job if job is not None else None
+
+        board.next_job = next_then_clear
+        fake = types.SimpleNamespace(board=board, send=lambda *a: None)
+        stopper = threading.Timer(0.3, token.set)
+        stopper.start()
+        app.translate = lambda text, *a: sent.append(text) or "译"
+        try:
+            app.App.translations(fake, token, "key", "", "Google")
+        finally:
+            stopper.cancel()
+        self.assertEqual(sent, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

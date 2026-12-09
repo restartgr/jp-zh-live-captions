@@ -109,6 +109,21 @@ class BoardTest(unittest.TestCase):
         self.assertIn(200, done)                 # the newest sentence did get translated
         self.assertLess(len(done), 60)           # without translating the whole backlog
 
+    def test_split_fragment_is_placed_after_its_original_row(self):
+        b, g = self.board, self.gen
+        b.update(g, 1, "資料を共有します。", True)
+        b.update(g, 2, "次に予算について話します。", True)
+        b.update(g, 1, "資料を。", True)
+        b.update(g, 3, "共有します。", True, after=1)
+        self.assertEqual([jp for jp, _ in shown(b)], ["資料を。", "共有します。", "次に予算について話します。"])
+
+    def test_job_is_cancelled_between_dequeue_and_dispatch(self):
+        b, g = self.board, self.gen
+        b.update(g, 1, "古い文。", True)
+        job = self.job()
+        b.clear()                                 # user clicks Clear before the request goes out
+        self.assertFalse(b.is_current(job[0]))
+
     def test_revision_requeues_once(self):
         b, g = self.board, self.gen
         b.update(g, 1, "火曜日です。", True)

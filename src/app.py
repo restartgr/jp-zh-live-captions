@@ -268,7 +268,10 @@ class App:
                         self.send(token, "status", "系统实时字幕被关闭了，正在重新打开…")
                         reader.open()
                         hidden, waiting, told = False, time.monotonic(), False
+                    current = self.board.generation
                     text = reader.read()
+                    if self.board.generation != current:
+                        continue    # Clear/Stop happened during the read: take a fresh sample
                     if text is None:
                         if not told and time.monotonic() - waiting > 6:
                             told = True
@@ -283,12 +286,12 @@ class App:
                             reader.hide()
                         self.send(token, "status", "正在听电脑声音（日语）· 识别在本机，文字发送至 "
                                                    + provider + " 翻译")
-                    if generation != self.board.generation:
-                        # Started, or the user clicked Clear: whatever is on screen now is the new
-                        # baseline and is never sent.
-                        generation, segmenter = self.board.generation, Segmenter()
+                    if generation != current:
+                        # Started, or the user clicked Clear: what was on screen in this sample,
+                        # read after the click, is the new baseline and is never sent.
+                        generation, segmenter = current, Segmenter()
                     for update in segmenter.feed(text, time.monotonic()):
-                        self.send(token, "row", (generation, *update))
+                        self.send(token, "row", (generation, *update, segmenter.after.get(update[0])))
                     token.wait(0.1)
             except Exception as exc:
                 self.send(token, "error", str(exc) or repr(exc))
@@ -301,6 +304,8 @@ class App:
             job = self.board.next_job(token)
             if job is None:
                 return
+            if token.is_set() or not self.board.is_current(job[0]):
+                continue    # cleared or stopped after it was dequeued: never send it
             try:
                 self.send(token, "zh", (*job, translate(job[2], key, region, provider)))
             except Exception as exc:

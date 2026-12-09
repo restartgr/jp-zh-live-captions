@@ -66,6 +66,9 @@ class Segmenter:
         # Characters before this index of self.text were on screen when we started
         # (or were revisions of such text) and are never sent anywhere.
         self.cutoff = 0
+        # row_id -> id of the row it followed in the frame where it appeared, so a
+        # fragment split off an earlier sentence can be shown next to it.
+        self.after = {}
 
     def _row(self, text, now):
         self.next_id += 1
@@ -159,15 +162,23 @@ class Segmenter:
         diff says it does (it latched onto a sentence that was spoken again), use
         the overlap of the old frame's end with the new frame's start instead.
         """
-        blocks = SequenceMatcher(None, self.text, text, autojunk=False).get_matching_blocks()
-        first = next((block for block in blocks if block[2]), None)
-        if first is None or first[1] == 0:
-            return blocks
         old = self.text
-        for k in range(min(len(old), len(text)), 1, -1):    # at least two characters
-            if old.endswith(text[:k]):
-                return [(len(old) - k, 0, k)]
-        return blocks
+        blocks = SequenceMatcher(None, old, text, autojunk=False).get_matching_blocks()
+        overlap = next((k for k in range(min(len(old), len(text)), 1, -1)   # at least two characters
+                        if old.endswith(text[:k])), 0)
+        if not overlap or overlap == len(old):
+            return blocks           # no scroll overlap, or the old frame simply grew
+        first = next((block for block in blocks if block[2]), None)
+        if first is None or first[1] > 0:
+            return [(len(old) - overlap, 0, overlap)]
+        # Both explanations are possible: "the front scrolled away" (overlap) or
+        # "text was revised in place" (diff). Pick the one that needs fewer edits:
+        # old text after the first match that vanished, plus new text unaccounted for.
+        matched_new = sum(size for _, _, size in blocks)
+        lost_old = len(old) - first[0] - matched_new
+        diff_cost = lost_old + (len(text) - matched_new)
+        overlap_cost = len(text) - overlap
+        return [(len(old) - overlap, 0, overlap)] if overlap_cost < diff_cost else blocks
 
     def feed(self, raw, now):
         text = normalize(raw)
@@ -192,6 +203,9 @@ class Segmenter:
             piece = text[start:end]
             if row is None:
                 row = self._row(piece, now)
+                self.after[row.id] = spans[-1][2].id if spans else None
+                if len(self.after) > 200:
+                    del self.after[next(iter(self.after))]
             elif piece != row.text:
                 if index == 0 and row.text.endswith(piece):
                     # Its beginning scrolled off the front; nothing new was said. Keep the
@@ -206,9 +220,9 @@ class Segmenter:
             spans.append((start, end, row))
             visible = text[max(start, cutoff):end]
             if start < cutoff:
-                visible = visible.lstrip("、，, ") if has_content(visible) else ""
-            if not visible:
-                continue
+                visible = visible.lstrip("、，, ")
+            if not has_content(visible):
+                continue    # nothing but punctuation (or nothing new) here
             if finished:
                 if visible != row.sent:
                     row.sent = row.shown = visible

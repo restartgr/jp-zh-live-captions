@@ -59,13 +59,21 @@ class Board:
             self._next_generation(self.active)
 
     # ----- caption updates (UI thread) -----
-    def update(self, generation, row_id, jp, translate):
+    def is_current(self, generation):
+        """Is work from this generation still wanted? Checked right before a request goes out."""
+        with self.lock:
+            return generation == self.generation and self.active
+
+    def update(self, generation, row_id, jp, translate, after=None):
+        """after: the row this one followed when it appeared (a sentence split off an earlier row)."""
         with self.lock:
             if generation != self.generation or not self.active:
                 return
             row = self.rows.get(row_id)
             if row is None:
                 row = self.rows[row_id] = self._row()
+                if after in self.rows and next(reversed(self.rows)) != after:
+                    self._place_after(row_id, after)
             row["jp"] = jp
             if translate:
                 row["final"], row["skipped"], row["queued"] = True, False, jp
@@ -90,6 +98,13 @@ class Board:
                 return
             row["zh"], row["zh_for"], row["skipped"] = zh, text, False
             self.dirty = True
+
+    def _place_after(self, row_id, after):
+        ids = list(self.rows)
+        ids.remove(row_id)
+        ids.insert(ids.index(after) + 1, row_id)
+        for key in ids:
+            self.rows.move_to_end(key)
 
     # ----- translation thread -----
     def next_job(self, stopped, timeout=0.5):
