@@ -262,6 +262,15 @@ class SegmenterTest(unittest.TestCase):
         f("暗証番号は。456。次です。")
         self.assertEqual([t for _, t in f.sent()], ["次です。"])
 
+    def test_private_number_rewritten_with_inner_break_stays_private(self):
+        f = Feed()
+        f("電話番号はゼロキュウゼロイチニサンヨン。")
+        f("電話番号は090。1234。")
+        f("電話番号は090。1234。", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("電話番号は090。1234。次です。")
+        self.assertEqual([t for _, t in f.sent()], ["次です。"])
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)

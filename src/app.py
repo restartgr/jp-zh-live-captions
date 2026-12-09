@@ -269,6 +269,13 @@ class App:
                         self.send(token, "status", "系统实时字幕被关闭了，正在重新打开…")
                         reader.open()
                         hidden, waiting, told = False, time.monotonic(), False
+                        if segmenter is not None:
+                            # A fresh window only shows speech from after it opened (still after
+                            # Start/Clear): don't align it with the old window's text. Row ids go on,
+                            # so rows already shown keep theirs.
+                            segmenter = Segmenter(segmenter.next_id)
+                            segmenter.feed("", time.monotonic())
+                            last_seen = ""
                     current = self.board.generation
                     text = reader.read()
                     if self.board.generation != current:

@@ -83,8 +83,8 @@ class Row:
 
 
 class Segmenter:
-    def __init__(self):
-        self.next_id = 0
+    def __init__(self, first_id=0):
+        self.next_id = first_id     # row ids continue across a restart of alignment
         self.text = None            # previous normalized frame; None before the first
         self.spans = []             # [(start, end, Row)] for the previous frame
         # row_id -> id of the row it followed in the frame where it appeared, so a
@@ -139,10 +139,18 @@ class Segmenter:
             if b > prev_b and (owed or (a > prev_a and any(private_old[prev_a:a]))):
                 # Private text was replaced, here or by a diff that matched its 。 to an
                 # earlier break ("よんごろく。" → "。456。"): the replacement is a revision
-                # of it, up to the first sentence end in the replacement.
-                stop = next((i + 1 for i in range(prev_b, b) if text[i] in EOS), b)
+                # of it. New speech only ever arrives at the end, so a replacement with
+                # matched text after it is a revision all the way ("090。1234"); at the
+                # end, it runs to the first sentence end and anything after is new.
+                stop = b
+                if b == len(text):
+                    stop = next((i + 1 for i in range(prev_b, b) if text[i] in EOS), b)
                 result[prev_b:stop] = [True] * (stop - prev_b)
-                owed = False
+                # A replacement much shorter than the private words it replaced may go
+                # on after the next 。 ("ゼロキュウゼロイチニサンヨン" → "090。1234").
+                words_old = sum(has_content(self.text[i]) for i in range(prev_a, a))
+                words_new = sum(has_content(text[i]) for i in range(prev_b, stop))
+                owed = words_new * 2 < words_old
             elif deleted_private:
                 owed = True
             if size and any(has_content(self.text[i]) for i in range(a, a + size)):

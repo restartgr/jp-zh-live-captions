@@ -34,11 +34,15 @@ class FakeReader:
 
     def __init__(self, frames, token, during_read=None):
         self.frames, self.token, self.during_read, self.calls = list(frames), token, during_read or {}, 0
+        self.closed_after = set()
 
     def open(self):
         pass
 
     def alive(self):
+        if self.calls in self.closed_after:
+            self.closed_after.discard(self.calls)
+            return False                    # the user closed the Live Captions window
         return True
 
     def read(self):
@@ -69,11 +73,12 @@ class FakeApp:
 
 
 class ThreadTest(unittest.TestCase):
-    def run_capture(self, frames, during_read):
+    def run_capture(self, frames, during_read, closed_after=()):
         fake = FakeApp()
         fake.board.start()
         token = threading.Event()
         reader = FakeReader(frames, token, {k: (lambda f=f: f(fake)) for k, f in during_read.items()})
+        reader.closed_after = set(closed_after)
         sys.modules["livecaptions"].Reader = lambda: reader
         clock = iter(range(0, 10_000, 2)).__next__                  # 2 s per frame: idle flush allowed
         with mock.patch.object(app.time, "monotonic", clock):
@@ -100,6 +105,16 @@ class ThreadTest(unittest.TestCase):
                   "会議の前の文です。社外秘です。新しい話。"]         # 5: real new speech
         fake, queued = self.run_capture(frames, {2: lambda f: f.board.clear()})
         self.assertEqual(queued, ["新しい話。"])
+
+    def test_reopened_window_first_sentence_is_translated(self):
+        frames = ["前の会議の話です。",                         # 1: baseline at Start
+                  "前の会議の話です。今日の話。",               # 2: new speech
+                  "おはようございます。",                     # 3: window was closed and reopened
+                  "おはようございます。次の話です。"]
+        fake, queued = self.run_capture(frames, {}, closed_after={2})
+        rows = [jp for jp, _, _, _ in fake.board.snapshot()]
+        self.assertEqual(rows, ["今日の話。", "おはようございます。", "次の話です。"])
+        self.assertNotIn("前の会議の話です。", queued)
 
     def test_capture_test_restores_clock(self):
         self.run_capture(["文です。"], {})
