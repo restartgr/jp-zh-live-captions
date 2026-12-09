@@ -133,12 +133,20 @@ class Segmenter:
                 private_old[start:end] = [True] * (end - start)
         result = [False] * len(text)
         prev_a = prev_b = 0
+        owed = False    # private words were deleted and nothing has replaced them yet
         for a, b, size in list(blocks) + [(len(self.text), len(text), 0)]:
-            if a > prev_a and b > prev_b and any(private_old[prev_a:a]):
-                # Private text was replaced: the replacement is a revision of it, up to
-                # the first sentence end in the replacement (anything after is new).
+            deleted_private = any(private_old[i] and has_content(self.text[i]) for i in range(prev_a, a))
+            if b > prev_b and (owed or (a > prev_a and any(private_old[prev_a:a]))):
+                # Private text was replaced, here or by a diff that matched its 。 to an
+                # earlier break ("よんごろく。" → "。456。"): the replacement is a revision
+                # of it, up to the first sentence end in the replacement.
                 stop = next((i + 1 for i in range(prev_b, b) if text[i] in EOS), b)
                 result[prev_b:stop] = [True] * (stop - prev_b)
+                owed = False
+            elif deleted_private:
+                owed = True
+            if size and any(has_content(self.text[i]) for i in range(a, a + size)):
+                owed = False    # words lined up again after the deletion: it was only a deletion
             result[b:b + size] = private_old[a:a + size]
             prev_a, prev_b = max(prev_a, a + size), max(prev_b, b + size)
         return result

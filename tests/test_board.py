@@ -124,6 +124,16 @@ class BoardTest(unittest.TestCase):
         b.clear()                                 # user clicks Clear before the request goes out
         self.assertFalse(b.is_current(job[0]))
 
+    def test_old_revision_does_not_push_out_newer_speech(self):
+        b, g = self.board, self.gen
+        b.update(g, 1, "古い文。", True)
+        b.translated(g, *self.job()[1:], "旧")
+        for row_id in range(2, 6):
+            b.update(g, row_id, f"新しい文{row_id}。", True)      # four newer sentences waiting
+        b.update(g, 1, "古い文です。", True)                      # late correction to the old row
+        self.assertEqual(list(b.pending), [2, 3, 4, 5])
+        self.assertFalse(any(skipped for _, _, _, skipped in b.snapshot()[1:]))
+
     def test_revision_requeues_once(self):
         b, g = self.board, self.gen
         b.update(g, 1, "火曜日です。", True)

@@ -83,7 +83,11 @@ class Board:
                 old_id, _ = self.rows.popitem(last=False)
                 self.pending.pop(old_id, None)       # scrolled away: no point translating it
             while len(self.pending) > MAX_PENDING:
-                old_id, _ = self.pending.popitem(last=False)
+                # Drop the job for the earliest caption on screen, not the one queued
+                # first: a late correction to an old row must not push out newer speech.
+                order = {key: index for index, key in enumerate(self.rows)}
+                old_id = min(self.pending, key=lambda key: order.get(key, -1))
+                del self.pending[old_id]
                 old = self.rows.get(old_id)
                 if old is not None and old["zh_for"] != old["queued"]:
                     old["skipped"] = True            # its current text will not be translated

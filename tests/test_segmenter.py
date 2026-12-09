@@ -253,6 +253,15 @@ class SegmenterTest(unittest.TestCase):
         f("来月の契約でお支払いいただく金額は\n五千万円です。")
         self.assertEqual([t for _, t in f.sent()], ["来月の契約でお支払いいただく金額は。", "五千万円です。"])
 
+    def test_private_sentence_split_and_rewritten_stays_private(self):
+        f = Feed()
+        f("暗証番号はよんごろく。")
+        f("暗証番号は。456。")                  # recognition splits and rewrites the number
+        f("暗証番号は。456。", 2.0)
+        self.assertEqual(f.sent(), [])
+        f("暗証番号は。456。次です。")
+        self.assertEqual([t for _, t in f.sent()], ["次です。"])
+
     def test_random_edits_never_send_baseline_text(self):
         import random
         rng = random.Random(7)
