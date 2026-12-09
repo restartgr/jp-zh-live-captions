@@ -1,0 +1,12 @@
+The full package bundles the following third-party software. Each keeps its own license;
+the license texts ship inside the python folder (python/LICENSE.txt and the *.dist-info folders).
+
+- CPython 3.11, built by python-build-standalone (https://github.com/astral-sh/python-build-standalone)
+  Python Software Foundation License; includes Tcl/Tk (BSD-style), OpenSSL (Apache-2.0),
+  and other components listed in python/LICENSE.txt.
+- uiautomation (https://github.com/yinkaisheng/Python-UIAutomation-for-Windows), Apache License 2.0
+- comtypes (https://github.com/enthought/comtypes), MIT License
+
+The way this tool reads Windows Live Captions follows the approach of LiveCaptions-Translator
+(https://github.com/SakiRinn/LiveCaptions-Translator, Apache License 2.0). No code from that
+project is included.
