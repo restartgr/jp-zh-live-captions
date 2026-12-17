@@ -55,6 +55,7 @@ class App:
         self.token = None
         self.capture_thread = None
         self.reader = None
+        self.quitting = False
         self.load_keys()
 
         root.title("日中字幕")
@@ -311,7 +312,7 @@ class App:
                 self.send(token, "error", str(exc) or repr(exc))
             finally:
                 self.reader = None
-                reader.close()
+                reader.close(quit=self.quitting)
 
     def translations(self, token, key, region, provider):
         while True:
@@ -384,9 +385,10 @@ class App:
             set_pref("Geometry", self.root.geometry())
         set_pref("Alpha", round(self.alpha.get(), 2))
         thread = self.capture_thread
+        self.quitting = True    # closing the app closes Live Captions too
         self.stop("")
         if thread:
-            thread.join(2)  # let the reader restore / close the system captions window
+            thread.join(6)  # let the reader close the system captions window
         self.root.destroy()
 
 

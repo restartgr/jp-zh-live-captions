@@ -60,13 +60,13 @@ class FakeReader:
     def show(self):
         pass
 
-    def close(self):
+    def close(self, quit=False):
         pass
 
 
 class FakeApp:
     def __init__(self):
-        self.board, self.events, self.reader = Board(), [], None
+        self.board, self.events, self.reader, self.quitting = Board(), [], None, False
 
     def send(self, token, kind, value):
         self.events.append((kind, value))
