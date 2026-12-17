@@ -103,13 +103,23 @@ class Reader:
             user32.ShowWindow(self.hwnd, SW_RESTORE)
             user32.SetForegroundWindow(self.hwnd)
 
-    def close(self):
-        """Give the window back to the user; close Live Captions if we started it."""
+    def close(self, quit=False):
+        """Give the window back to the user; close Live Captions if we started it, or if quit."""
         if not self.alive():
             return
+        if quit or self.launched:
+            user32.PostMessageW(self.hwnd, 0x0010, 0, 0)  # WM_CLOSE
+            deadline = time.monotonic() + 1.5
+            while self.alive() and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if self.alive():
+                try:
+                    subprocess.run(["taskkill", "/IM", "LiveCaptions.exe", "/F"], capture_output=True,
+                                   creationflags=subprocess.CREATE_NO_WINDOW, timeout=3)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+            if not self.alive():
+                return
         style = user32.GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE)
         user32.SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, style & ~WS_EX_TOOLWINDOW)
-        if self.launched:
-            user32.PostMessageW(self.hwnd, 0x0010, 0, 0)  # WM_CLOSE
-        else:
-            user32.ShowWindow(self.hwnd, SW_RESTORE)
+        user32.ShowWindow(self.hwnd, SW_RESTORE)
