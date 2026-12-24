@@ -9,9 +9,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 for name in ("winreg", "credentials", "translator", "tkinter", "tkinter.simpledialog", "tkinter.ttk",
+             "tkinter.filedialog", "tkinter.messagebox",
              "uiautomation", "livecaptions"):
     sys.modules.setdefault(name, types.ModuleType(name))
 sys.modules["tkinter"].simpledialog = sys.modules["tkinter.simpledialog"]
+sys.modules["tkinter"].filedialog = sys.modules["tkinter.filedialog"]
+sys.modules["tkinter"].messagebox = sys.modules["tkinter.messagebox"]
 sys.modules["tkinter"].ttk = sys.modules["tkinter.ttk"]
 sys.modules["translator"].translate = lambda *a: ""
 
@@ -86,6 +89,8 @@ class ThreadTest(unittest.TestCase):
         for kind, value in fake.events:
             if kind == "row":
                 fake.board.update(*value)
+            elif kind == "gone":
+                fake.board.remove(*value)
         return fake, [text for text in fake.board.pending.values()]
 
     def test_clear_during_read_does_not_use_stale_sample_as_baseline(self):
@@ -115,6 +120,17 @@ class ThreadTest(unittest.TestCase):
         rows = [jp for jp, _, _, _ in fake.board.snapshot()]
         self.assertEqual(rows, ["今日の話。", "おはようございます。", "次の話です。"])
         self.assertNotIn("前の会議の話です。", queued)
+
+    def test_sentence_merged_into_its_neighbour_does_not_stick_at_the_bottom(self):
+        frames = ["前。",
+                  "前。会議を始めます。",
+                  "前。会議を始めます。はい。",
+                  "前。会議を始めますはい、では。",             # "はい。" merged into the sentence before it
+                  "前。会議を始めますはい、では。次の議題です。",
+                  "前。会議を始めますはい、では。次の議題です。最新の文です。"]
+        fake, _ = self.run_capture(frames, {})
+        self.assertEqual([jp for jp, *_ in fake.board.snapshot()],
+                         ["会議を始めますはい、では。", "次の議題です。", "最新の文です。"])
 
     def test_capture_test_restores_clock(self):
         self.run_capture(["文です。"], {})

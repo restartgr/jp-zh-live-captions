@@ -9,10 +9,10 @@ SRC = ROOT / "src"
 PACKAGING = ROOT / "packaging"
 DIST = ROOT / "dist"
 APP_DIR = "JpZhCaptions"   # top-level folder inside the zip
-VERSION = "0.3.1"
+VERSION = "0.4.0"
 
 APP_FILES = ["app.py", "board.py", "livecaptions.py", "segmenter.py", "translator.py", "credentials.py",
-             "requirements.txt"]
+             "view.py", "transcript.py", "requirements.txt"]
 
 
 def stage(name):

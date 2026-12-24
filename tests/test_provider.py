@@ -7,9 +7,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 # Windows-only modules (and Tk, which a build server may lack) are not needed for start().
-for name in ("winreg", "credentials", "translator", "tkinter", "tkinter.simpledialog", "tkinter.ttk"):
+for name in ("winreg", "credentials", "translator", "tkinter", "tkinter.simpledialog", "tkinter.ttk", "tkinter.filedialog", "tkinter.messagebox"):
     sys.modules.setdefault(name, types.ModuleType(name))
 sys.modules["tkinter"].simpledialog = sys.modules["tkinter.simpledialog"]
+sys.modules["tkinter"].filedialog = sys.modules["tkinter.filedialog"]
+sys.modules["tkinter"].messagebox = sys.modules["tkinter.messagebox"]
 sys.modules["tkinter"].ttk = sys.modules["tkinter.ttk"]
 sys.modules["translator"].translate = lambda *a: ""
 import app  # noqa: E402
@@ -37,6 +39,9 @@ class Label:
 
 
 class FakeApp:
+    def keep_record(self, action):
+        return True
+
     def __init__(self, provider, keys, dialog_key, save_error=None):
         self.provider, self.keys, self.status = Var(provider), dict(keys), Label()
         self.region = ""

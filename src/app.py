@@ -7,12 +7,14 @@ import threading
 import time
 import tkinter as tk
 import winreg
-from tkinter import simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 
 import credentials
+import transcript
 from board import Board
 from segmenter import Segmenter
 from translator import translate
+from view import CaptionView
 
 PREFS = r"Software\TeamsCC"
 BG, PANEL = "#15211e", "#1d2b27"
@@ -84,6 +86,7 @@ class App:
         self.toggle.pack(side="left")
         ttk.Button(bar, text="系统字幕窗口", command=self.show_system).pack(side="left", padx=(4, 0))
         ttk.Button(bar, text="清空", command=self.clear).pack(side="left", padx=(4, 0))
+        ttk.Button(bar, text="导出对照", command=self.export).pack(side="left", padx=(4, 0))
         ttk.Button(bar, text="A+", width=3, command=lambda: self.zoom(2)).pack(side="right")
         ttk.Button(bar, text="A-", width=3, command=lambda: self.zoom(-2)).pack(side="right", padx=(0, 2))
         ttk.Checkbutton(bar, text="置顶", variable=self.topmost, style="Bar.TCheckbutton",
@@ -113,9 +116,9 @@ class App:
         scroll = ttk.Scrollbar(body, orient="vertical")
         scroll.pack(side="right", fill="y")
         self.text = tk.Text(body, bg=BG, fg="white", wrap="char", bd=0, padx=12, pady=8,
-                            highlightthickness=0, yscrollcommand=scroll.set, cursor="arrow")
+                            highlightthickness=0, cursor="arrow")
         self.text.pack(side="left", fill="both", expand=True)
-        scroll.config(command=self.text.yview)
+        self.view = CaptionView(self.text, scroll)
         self.apply_font()
 
         self.status.config(text="点「开始字幕」。首次使用请先看说明，把系统实时辅助字幕的语言设为日语。")
@@ -191,6 +194,7 @@ class App:
         self.font_size = min(48, max(10, self.font_size + step))
         set_pref("FontSize", self.font_size)
         self.apply_font()
+        self.view.keep_up()
 
     def apply_font(self):
         size = self.font_size
@@ -206,6 +210,9 @@ class App:
     def toggle_capture(self):
         if self.token:
             self.stop("已停止，字幕已清空。")
+            count = len(self.board.record)
+            if count:
+                self.status.config(text=f"已停止。本轮共 {count} 句，点「导出对照」保存中日对照文本。")
         else:
             self.start()
 
@@ -221,6 +228,8 @@ class App:
                 return
         if self.capture_thread and self.capture_thread.is_alive():
             self.status.config(text="正在停止上一次的字幕，请稍后再点。")
+            return
+        if not self.keep_record("开始新一轮"):
             return
         token = self.token = threading.Event()
         self.board.start()
@@ -304,8 +313,12 @@ class App:
                             segmenter.feed(last_seen, time.monotonic())
                     if text.strip():
                         last_seen = text
-                    for update in segmenter.feed(text, time.monotonic()):
-                        self.send(token, "row", (generation, *update, segmenter.after.get(update[0])))
+                    updates = segmenter.feed(text, time.monotonic())
+                    for row_id in segmenter.gone:
+                        self.send(token, "gone", (generation, row_id))
+                    for update in updates:
+                        self.send(token, "row", (generation, *update, segmenter.after.get(update[0]),
+                                                 segmenter.before.get(update[0])))
                     token.wait(0.1)
             except Exception as exc:
                 self.send(token, "error", str(exc) or repr(exc))
@@ -345,18 +358,42 @@ class App:
         # and are dropped; a request already on its way cannot be recalled, but its
         # result is discarded instead of being shown.
         self.board.clear()
-        self.status.config(text="已清空字幕和尚未发送的翻译。" if self.token else "已清空。")
+        self.status.config(text="已清空字幕和尚未发送的翻译；本轮记录仍可导出。" if self.token
+                           else "已清空，上一轮的记录也已删除。")
 
-    def render(self, rows):
-        at_end = self.text.yview()[1] >= 0.98
-        self.text.config(state="normal")
-        self.text.delete("1.0", "end")
-        for jp, zh, final, skipped in rows:
-            self.text.insert("end", jp + "\n", ("jp",) if final else ("jp", "live"))
-            self.text.insert("end", zh + "\n", ("zh", "skipped") if skipped else "zh")
-        self.text.config(state="disabled")
-        if at_end:
-            self.text.see("end")
+    # ---------- export ----------
+    def export(self):
+        """Save this session (or the last one) as Japanese/Chinese text. True if saved."""
+        record = self.board.export()
+        if not record:
+            self.status.config(text="还没有可以导出的字幕。")
+            return False
+        path = filedialog.asksaveasfilename(
+            parent=self.root, title="导出中日对照", initialfile=transcript.file_name(record),
+            defaultextension=".txt", filetypes=[("文本文件", "*.txt")])
+        if not path:
+            return False
+        record = self.board.export()    # captions may have gone on while the dialog was open
+        try:
+            with open(path, "w", encoding="utf-8-sig") as file:
+                file.write(transcript.to_text(record))
+        except OSError as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self.root)
+            return False
+        self.board.saved()
+        self.status.config(text=f"已导出 {len(record)} 句：{path}")
+        return True
+
+    def keep_record(self, action):
+        """Offer to export before the record is lost. False if the user wants to stay."""
+        if not self.board.unsaved or not self.board.record:
+            return True
+        answer = messagebox.askyesnocancel(
+            "还没有导出", f"有 {len(self.board.record)} 句中日对照还没有导出，{action}后就找不回来了。\n\n要先导出吗？",
+            parent=self.root)
+        if answer is None:
+            return False
+        return self.export() if answer else True
 
     def poll(self):
         while True:
@@ -372,14 +409,18 @@ class App:
                 self.stop(value + "（字幕已清空）")
             elif kind == "row":
                 self.board.update(*value)
+            elif kind == "gone":
+                self.board.remove(*value)
             elif kind == "zh":
                 self.board.translated(*value)
         rows = self.board.snapshot()
         if rows is not None:
-            self.render(rows)
+            self.view.render(rows)
         self.root.after(80, self.poll)
 
     def close(self):
+        if not self.keep_record("关闭"):
+            return
         if self.root.state() == "normal":
             set_pref("Geometry", self.root.geometry())
         set_pref("Alpha", round(self.alpha.get(), 2))
