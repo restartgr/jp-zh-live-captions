@@ -36,6 +36,8 @@
    - **Azure**：创建 [Translator 资源](https://portal.azure.com/#create/Microsoft.CognitiveServicesTextTranslation)，定价层选 Free F0（每月 200 万字符免费），记下密钥和区域。
 3. 双击 `开始字幕.cmd` → 选择翻译服务 → 「API 密钥」填入 → 「测试翻译」→ 「开始字幕」。
 
+点「停止字幕」后，用「导出对照」可以把这一轮保存成中日对照的 `.txt`（带时间）。记录只在内存里，不导出就不会写入硬盘。
+
 密钥保存在当前用户的 Windows 凭据管理器中，不会写入任何文件。详细说明和常见问题见 [packaging/使用说明.txt](packaging/使用说明.txt)。
 
 ### 控制费用（Google）
@@ -64,6 +66,8 @@ python3 scripts/build_full.py   # dist/jp-zh-captions-<版本>-windows-x64-full.
 | `src/livecaptions.py` | 启动/隐藏实时辅助字幕，通过 UI Automation 读取 `CaptionsTextBlock` |
 | `src/segmenter.py` | 把滚动、会被修正的字幕文本按位置对齐切成句子，决定何时翻译；启动前已在屏幕上的内容不会发送 |
 | `src/board.py` | 屏幕上的字幕行和待翻译队列（清空、停止、积压上限） |
+| `src/transcript.py` | 把一轮字幕整理成中日对照文本，供导出 |
+| `src/view.py` | 字幕显示区：只更新有变化的行，自动跟随最新字幕，向上翻看时保持位置 |
 | `src/translator.py` | Google / Azure 翻译请求 |
 | `src/credentials.py` | Windows 凭据管理器读写 |
 | `packaging/start.cmd` | 两种包共用的启动脚本（打包后名为 `开始字幕.cmd`） |

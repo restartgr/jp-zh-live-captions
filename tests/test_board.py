@@ -7,6 +7,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 from board import MAX_PENDING, MAX_ROWS, SKIPPED, Board  # noqa: E402
+from transcript import to_text  # noqa: E402
 
 
 def shown(board):
@@ -133,6 +134,46 @@ class BoardTest(unittest.TestCase):
         b.update(g, 1, "古い文です。", True)                      # late correction to the old row
         self.assertEqual(list(b.pending), [2, 3, 4, 5])
         self.assertFalse(any(skipped for _, _, _, skipped in b.snapshot()[1:]))
+
+    def test_record_keeps_the_whole_session(self):
+        b, g = self.board, self.gen
+        for i in range(1, MAX_ROWS + 11):
+            b.update(g, i, f"文{i}。", True)
+            b.translated(*self.job(), f"句{i}。")
+        b.clear()                                 # tidying the screen mid-session keeps the record
+        b.update(b.generation, 99, "最後。", True)
+        b.stop()
+        record = [(jp, zh) for _, jp, zh in b.export()]
+        self.assertEqual(len(record), MAX_ROWS + 11)
+        self.assertEqual(record[0], ("文1。", "句1。"))
+        self.assertEqual(record[-1], ("最後。", ""))
+        self.assertTrue(b.unsaved)
+        self.assertTrue(to_text(b.export()).endswith("日：最後。\n中：（未翻译）\n"))
+        b.clear()                                 # after stopping, Clear discards it
+        self.assertEqual((b.export(), b.unsaved), ([], False))
+
+    def test_translation_of_a_row_that_left_the_screen_is_recorded(self):
+        b, g = self.board, self.gen
+        b.update(g, 1, "一。", True)
+        job = self.job()
+        for i in range(2, MAX_ROWS + 3):
+            b.update(g, i, f"文{i}。", False)
+        b.translated(*job, "第一。")
+        self.assertEqual(b.export()[0][1:], ("一。", "第一。"))
+
+    def test_revision_of_a_row_that_left_the_screen_does_not_come_back(self):
+        b, g = self.board, self.gen
+        for i in range(1, MAX_ROWS + 3):
+            b.update(g, i, f"文{i}。", False)
+        b.update(g, 1, "文一。", True)
+        self.assertEqual(shown(b)[-1][0], f"文{MAX_ROWS + 2}。")
+        self.assertEqual(b.export()[0][1], "文一。")
+
+    def test_removed_row_leaves_screen_queue_and_record(self):
+        b, g = self.board, self.gen
+        b.update(g, 1, "はい。", True)
+        b.remove(g, 1)
+        self.assertEqual((shown(b), dict(b.pending), b.export()), ([], {}, []))
 
     def test_revision_requeues_once(self):
         b, g = self.board, self.gen

@@ -70,12 +70,13 @@ def _bare(text):
 
 
 class Row:
-    __slots__ = ("id", "text", "sent", "shown", "changed_at", "private", "finished")
+    __slots__ = ("id", "text", "sent", "shown", "changed_at", "private", "finished", "returned")
 
     def __init__(self, row_id, text, now, private=False, finished=False):
         self.id = row_id
         self.private = private      # on screen at Start/Clear (or split off such a row): never sent
         self.finished = finished    # ended with a sentence mark in the previous frame
+        self.returned = False       # old text that came back at the front: never shown or sent
         self.text = text            # full text as Live Captions shows it now
         self.sent = ""              # text last queued for translation
         self.shown = ""             # text last sent to the window
@@ -88,8 +89,11 @@ class Segmenter:
         self.text = None            # previous normalized frame; None before the first
         self.spans = []             # [(start, end, Row)] for the previous frame
         # row_id -> id of the row it followed in the frame where it appeared, so a
-        # fragment split off an earlier sentence can be shown next to it.
+        # fragment split off an earlier sentence can be shown next to it. None when no
+        # known sentence came after it: that is new speech and belongs at the bottom.
         self.after = {}
+        self.before = {}            # row_id -> id of the next known row, used when `after` is not on screen
+        self.gone = []              # row ids the last feed() found merged away or taken back
 
     def _row(self, text, now, private=False, finished=False):
         self.next_id += 1
@@ -199,7 +203,23 @@ class Segmenter:
         overlap_cost = len(text) - overlap
         return [(len(old) - overlap, 0, overlap)] if overlap_cost < diff_cost else blocks
 
+    def _merged_away(self, text, kept):
+        """Ids of shown rows whose sentence disappeared from the middle or end of the text.
+
+        Rows before the first surviving one just scrolled off the front and stay on
+        screen. So does a finished sentence whose words are nowhere in the new text:
+        better an outdated line than losing a translation someone is reading.
+        """
+        ids, survivor, words = [], False, _bare(text)
+        for _, _, row in self.spans:
+            if id(row) in kept:
+                survivor = True
+            elif survivor and row.shown and (not row.finished or _bare(row.text) in words):
+                ids.append(row.id)
+        return ids
+
     def feed(self, raw, now):
+        self.gone = []
         text, wraps = _normalize(raw)
         segs = segments(text)
         updates = []
@@ -223,6 +243,15 @@ class Segmenter:
         # A private half sentence whose row vanished (merged into a neighbour by a
         # revision) may continue as the next new sentence: that one is private too.
         kept = {id(row) for row in matched if row is not None}
+        self.gone = self._merged_away(text, kept)
+        known = [i for i, row in enumerate(matched) if row is not None]
+        first_known, last_known = (known[0], known[-1]) if known else (-1, -1)
+        # When a revision makes the text shorter, the window reaches further back and
+        # sentences that had scrolled away show up again before the old first one.
+        # New speech never appears there. Words that were part of that first sentence
+        # don't count: then it was split in two.
+        old_front = _bare(self.spans[0][2].text) \
+            if known and self.spans and matched[first_known] is self.spans[0][2] else None
         vanished = any(row.private and not row.finished and id(row) not in kept
                        for _, _, row in self.spans)
         for index, ((start, end, finished), row) in enumerate(zip(segs, matched)):
@@ -232,9 +261,12 @@ class Segmenter:
                     text, start, end, from_private))
                 vanished = False
                 row = self._row(piece, now, private, finished)
-                self.after[row.id] = spans[-1][2].id if spans else None
+                self.after[row.id] = spans[-1][2].id if spans and index < last_known else None
+                self.before[row.id] = next((matched[i].id for i in known if i > index), None)
+                row.returned = index < first_known and old_front is not None and _bare(piece) not in old_front
                 if len(self.after) > 200:
-                    del self.after[next(iter(self.after))]
+                    oldest = next(iter(self.after))
+                    del self.after[oldest], self.before[oldest]
             # A private sentence that was still being spoken and got *rewritten* (its old
             # words replaced, not just continued) may have spilled into the next sentence.
             if not row.private and from_private is not None and self._touches(
@@ -248,10 +280,10 @@ class Segmenter:
                 (not row.finished and not _bare(piece).startswith(_bare(row.text)))
                 or (finished and end - 1 in wraps))
             row.finished = finished
-            if row.private:
+            if row.private or row.returned:
                 row.text = piece
                 spans.append((start, end, row))
-                continue    # on screen at Start/Clear (or a revision of that): never shown or sent
+                continue    # on screen at Start/Clear (or a revision of that), or old text: never shown or sent
             if piece != row.text:
                 if index == 0 and row.text.endswith(piece):
                     # Its beginning scrolled off the front; nothing new was said. Keep the

@@ -189,6 +189,25 @@ class SegmenterTest(unittest.TestCase):
         self.assertEqual(len(created), 1)
         self.assertEqual(f.seg.after.get(created[0][0]), first)
 
+    def test_old_sentence_returning_at_the_front_is_not_new_speech(self):
+        f = Feed()
+        f("")
+        f("一つ目の話です。二つ目の話です。三つ目。はい。")
+        f("二つ目の話です。三つ目。はい。")                # the first sentence scrolled away
+        before = len(f.updates)
+        f("一つ目の話です。二つ目の話です。三つ目、はい。")   # a merge shortens the text: it is back
+        self.assertEqual([t for _, t, _ in f.updates[before:]], ["三つ目、はい。"])
+
+    def test_merged_sentence_is_reported_gone_but_scrolled_one_is_not(self):
+        f = Feed()
+        f("")
+        f("一つ目の話です。二つ目の話です。はい。")
+        last = f.updates[-1][0]
+        f("二つ目の話です。はい。")
+        self.assertEqual(f.seg.gone, [])
+        f("二つ目の話です、はい。")
+        self.assertEqual(f.seg.gone, [last])
+
     def test_punctuation_only_fragment_is_not_queued(self):
         f = Feed()
         f("")
